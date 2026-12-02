@@ -218,10 +218,22 @@ amy.put("/api/upload?root=home&path=pics/new.bin&offset=0&total=3", data=b"abc",
 assert dsize("pics") == {"size": len(data) + 3, "files": 2}  # upload cleared the cached size
 assert amy.post("/api/dirsizes", json={"root": "home", "paths": ["../x"]}, headers=H).status_code == 400
 
+# ---- installer: create-admin command ----
+import sys  # noqa: E402
+env = {**os.environ, "NAS_DISK": str(tmp / "disk"), "NAS_DB": str(tmp / "nas.db")}
+run_cli = lambda name, pw: subprocess.run([sys.executable, nas.__file__, "create-admin", name], input=pw + "\n",
+                                          env=env, capture_output=True, text=True)
+assert run_cli("Boss", "secret9").returncode == 0                   # new admin (name lower-cased)
+assert client("boss", "secret9").get("/api/me").get_json()["is_admin"]
+assert run_cli("amy", "newpass1").returncode == 0                   # existing user: new password + admin
+assert client("amy", "newpass1").get("/api/me").get_json()["is_admin"]
+assert run_cli("bad name!", "secret9").returncode != 0
+assert run_cli("carl", "123").returncode != 0                        # password too short
+
 # ---- updates (the test folder isn't a git checkout, so updating must be refused) ----
 u = admin.get("/api/admin/update?check=1").get_json()
 assert u["current"] and u["is_git"] is False and u["running"] is False
 assert admin.post("/api/admin/update", json={}, headers=H).status_code == 400
-assert amy.get("/api/admin/update").status_code == 403
+assert c.get("/api/admin/update").status_code == 403  # c = bob, a member (amy was just made admin)
 
 print("ALL TESTS PASSED")

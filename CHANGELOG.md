@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.3 — 2026-12-02
+
+### Added
+- **One-line installer**: `curl -fsSL https://raw.githubusercontent.com/dineshpalsingh1989/home-nas/main/get.sh | bash`
+  - lists the USB disks and sets the chosen one to mount at start-up (never formats; exFAT, NTFS, FAT32, ext4)
+  - asks for the **admin username and password** instead of generating a random one
+  - prints the address, port and Windows path when it's done
+- **Smart web port**: uses **80** when it's free (no number in the address), otherwise the next free port. The choice is saved in `/etc/home-nas.conf` and kept on updates.
+- `python3 app.py create-admin <name>`: create or reset an admin account from the terminal (password on stdin).
+
+### Changed
+- Works with **any Linux username and folder**, not just `pi` / `/home/pi`.
+- Windows sharing now allows **this Pi's own network** (detected automatically) instead of a fixed 192.168.0.x range.
+- Files made through Windows sharing on Linux-formatted disks are group-writable, so the web app can manage them too.
+
 ## v1.2 — 2026-12-02
 
 ### Added
