@@ -232,7 +232,8 @@ assert run_cli("carl", "123").returncode != 0                        # password 
 
 # ---- updates (the test folder isn't a git checkout, so updating must be refused) ----
 u = admin.get("/api/admin/update?check=1").get_json()
-assert u["current"] and u["is_git"] is False and u["running"] is False
+# "running" isn't checked: these tests themselves run inside an update when the Pi updates itself
+assert u["current"] and u["is_git"] is False and isinstance(u["running"], bool)
 assert admin.post("/api/admin/update", json={}, headers=H).status_code == 400
 assert c.get("/api/admin/update").status_code == 403  # c = bob, a member (amy was just made admin)
 

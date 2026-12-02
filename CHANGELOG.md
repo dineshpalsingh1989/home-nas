@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.1 — 2026-12-02
+
+### Fixed
+- Updating with the **Update now** button failed and rolled back, because one self-test assumed no update was running while it was itself running inside the update. The roll-back worked as designed and the NAS kept running on the old version.
+
 ## v1.3 — 2026-12-02
 
 ### Added
