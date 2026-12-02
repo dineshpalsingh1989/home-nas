@@ -90,7 +90,14 @@ tr.sel{background:var(--accent-soft)!important}
 tr.drop-target{outline:2px dashed var(--accent);outline-offset:-2px}
 .name{display:flex;align-items:center;gap:10px;min-width:0;cursor:pointer}
 .name span{overflow:hidden;text-overflow:ellipsis}
-td.n{max-width:0;width:55%}
+td.n{max-width:0}
+/* fixed column widths: long names/paths shorten with "…" instead of pushing other columns off-screen */
+.ftable{table-layout:fixed}
+.ftable col.c-loc{width:28%}.ftable col.c-mod{width:130px}.ftable col.c-size{width:190px}.ftable col.c-act{width:160px}
+.ftable td{overflow:hidden;text-overflow:ellipsis}
+.ftable td:first-child{overflow:visible;text-overflow:clip}
+/* long locations keep their END visible ("…/Customer/North"): that's the folder the file is in */
+td.clip{max-width:0;direction:rtl;text-align:left}
 .muted{color:var(--muted)}
 .right{text-align:right}
 .row-actions{display:flex;gap:2px;justify-content:flex-end;opacity:0}
@@ -186,6 +193,7 @@ img.th{width:28px;height:28px;object-fit:cover;border-radius:6px;flex:none;backg
   .hide-m{display:none}
   .row-actions{opacity:1}
   td.n{width:auto}
+  .ftable{table-layout:auto}.ftable col{width:auto!important}
 }
 </style>
 </head>
