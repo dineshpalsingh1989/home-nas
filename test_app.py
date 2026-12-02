@@ -218,4 +218,10 @@ amy.put("/api/upload?root=home&path=pics/new.bin&offset=0&total=3", data=b"abc",
 assert dsize("pics") == {"size": len(data) + 3, "files": 2}  # upload cleared the cached size
 assert amy.post("/api/dirsizes", json={"root": "home", "paths": ["../x"]}, headers=H).status_code == 400
 
+# ---- updates (the test folder isn't a git checkout, so updating must be refused) ----
+u = admin.get("/api/admin/update?check=1").get_json()
+assert u["current"] and u["is_git"] is False and u["running"] is False
+assert admin.post("/api/admin/update", json={}, headers=H).status_code == 400
+assert amy.get("/api/admin/update").status_code == 403
+
 print("ALL TESTS PASSED")

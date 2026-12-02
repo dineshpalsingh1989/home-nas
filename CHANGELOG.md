@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.2 — 2026-12-02
+
+### Added
+- **One-click updates from GitHub** (Settings ➜ Updates): shows the current version, checks for a newer one, lists what changed, and updates with one button.
+- `update.sh`: the same thing from a terminal. The new version's tests run on the Pi first, and **if they fail it goes back to the previous version automatically**.
+- The update runs in its own background service, so it keeps going while the NAS restarts, and the page reloads by itself when it's done.
+
 ## v1.1 — 2026-12-02
 
 ### Added

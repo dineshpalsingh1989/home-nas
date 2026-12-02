@@ -1476,6 +1476,59 @@ def admin_backup_run():
     return jsonify(ok=True)
 
 
+# ---------- updates from GitHub ----------
+
+def git(*args, timeout=30):
+    try:
+        r = subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def update_running():
+    try:
+        return subprocess.run(["systemctl", "is-active", "nas-update"], capture_output=True, text=True,
+                              timeout=5).stdout.strip() in ("active", "activating")
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+@app.get("/api/admin/update")
+def admin_update_status():
+    admin_only()
+    is_git = git("rev-parse", "HEAD") is not None
+    out = {"current": git("describe", "--tags", "--always") or "unknown", "is_git": is_git,
+           "running": update_running(), "log": read(HERE / "update.log")[-3000:]}
+    if request.args.get("check") and is_git:
+        out["fetched"] = git("fetch", "-q", "--tags", "origin", timeout=60) is not None
+        out["latest"] = git("describe", "--tags", "--always", "origin/main")
+        out["behind"] = int(git("rev-list", "--count", "HEAD..origin/main") or 0)
+        out["changes"] = (git("log", "--format=%s", "HEAD..origin/main") or "").splitlines()[:30]
+    return jsonify(out)
+
+
+@app.post("/api/admin/update")
+def admin_update_start():
+    """Runs update.sh in its own systemd unit, so it survives this app being restarted by the update."""
+    admin_only()
+    if git("rev-parse", "HEAD") is None:
+        abort(400, "This NAS wasn't installed with git clone, so it can't update itself")
+    if update_running():
+        abort(409, "An update is already running")
+    import pwd
+    import shlex
+    me = pwd.getpwuid(os.getuid())
+    script = f"bash {shlex.quote(str(HERE / 'update.sh'))} > {shlex.quote(str(HERE / 'update.log'))} 2>&1"
+    r = subprocess.run(["sudo", "-n", "systemd-run", "--unit=nas-update", "--collect", "--quiet",
+                        f"--uid={me.pw_uid}", f"--gid={me.pw_gid}", f"--setenv=HOME={me.pw_dir}",
+                        "/bin/bash", "-c", script], capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        abort(500, "Could not start the update: " + (r.stderr.strip() or "unknown error")[:200])
+    log("update started", git("describe", "--tags", "--always") or "")
+    return jsonify(ok=True)
+
+
 if __name__ == "__main__":
     init()
     threading.Thread(target=backup_scheduler, daemon=True).start()
