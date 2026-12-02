@@ -286,32 +286,34 @@ function renderFiles() {
       <button class="btn" id="bDl">${ic("download", 16)}Download</button>
       <button class="btn danger" id="bDel">${ic("trash", 16)}Move to trash</button>
       <button class="btn" id="bClr">Clear</button>`
+    : S.search ? `<button class="btn" id="bClrSearch">${ic("x", 16)}Clear search</button>`
     : `<button class="btn primary" id="bUp">${ic("upload", 16)}Upload</button>
       <button class="btn" id="bUpDir">${ic("folder", 16)}Upload folder</button>
       <button class="btn" id="bMk">${ic("plus", 16)}New folder</button>`}
     <span class="grow"></span>
-    <span class="muted hide-m">${list.length} item${list.length === 1 ? "" : "s"}${S.truncated ? " (first 300)" : ""}</span>
+    <span class="muted hide-m">${S.truncated ? "Showing the first 300 matches. Type more to narrow it down" : `${list.length} ${S.search ? "match" + (list.length === 1 ? "" : "es") : "item" + (list.length === 1 ? "" : "s")}`}</span>
     <span class="seg" role="group" aria-label="Layout">
       <button id="bList" class="${S.layout === "list" ? "on" : ""}" title="List view" aria-label="List view">${ic("menu", 16)}</button>
       <button id="bGrid" class="${S.layout === "grid" ? "on" : ""}" title="Grid view (thumbnails)" aria-label="Grid view">${ic("grid", 16)}</button></span>
     <button class="icon-btn" id="bRef" title="Refresh" aria-label="Refresh">${ic("refresh")}</button>
   </div>
   <div class="content">${list.length && S.layout === "grid" ? `<div class="grid ${n ? "selecting" : ""}">${list.map(gridCard).join("")}</div>` : list.length ? `
-    <div class="files"><table>
+    <div class="files"><table class="ftable">
+      <colgroup><col style="width:46px"><col>${S.search ? '<col class="c-loc">' : ""}<col class="c-mod"><col class="c-size"><col class="c-act"></colgroup>
       <thead><tr>
-        <th style="width:36px"><input type="checkbox" class="ck" id="ckAll" aria-label="Select all" ${n && n === list.length ? "checked" : ""}></th>
+        <th><input type="checkbox" class="ck" id="ckAll" aria-label="Select all" ${n && n === list.length ? "checked" : ""}></th>
         <th class="sort" data-sort="name">Name${arrow("name")}</th>
         ${S.search ? '<th class="hide-m">Location</th>' : ""}
         <th class="sort hide-m" data-sort="mtime">Modified${arrow("mtime")}</th>
         <th class="sort right" data-sort="size">Size${arrow("size")}</th>
-        <th style="width:120px"></th>
+        <th></th>
       </tr></thead>
       <tbody>${list.map((it, i) => {
         const p = itemPath(it);
         return `<tr data-i="${i}" draggable="true" class="${S.sel.has(p) ? "sel" : ""}">
         <td><input type="checkbox" class="ck" data-ck="${i}" ${S.sel.has(p) ? "checked" : ""} aria-label="Select ${esc(it.name)}"></td>
         <td class="n"><div class="name" data-open="${i}">${canThumb(it) ? `<img class="th" src="${thumbUrl(it)}" alt="" loading="lazy" data-i="${i}">` : fileIcon(it)}<span title="${esc(it.name)}">${esc(it.name)}</span></div></td>
-        ${S.search ? `<td class="muted hide-m">${esc(p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : rootName(S.root))}</td>` : ""}
+        ${S.search ? (loc => `<td class="muted hide-m clip" title="${esc(loc)}"><bdi>${esc(loc)}</bdi></td>`)(rootName(S.root) + (p.includes("/") ? " / " + p.slice(0, p.lastIndexOf("/")) : "")) : ""}
         <td class="muted hide-m" title="${esc(fullDate(it.mtime))}">${when(it.mtime)}</td>
         <td class="muted right">${it.dir ? dirSizeHtml(it, i) : size(it.size)}</td>
         <td><div class="row-actions">
@@ -334,6 +336,7 @@ $("#view").addEventListener("click", run(async e => {
   if (t.closest("#bRef")) return loadFiles();
   if (t.closest("#bList") || t.closest("#bGrid")) { S.layout = t.closest("#bGrid") ? "grid" : "list"; prefSet("nas-layout", S.layout); return renderFiles(); }
   if (t.closest("#bClr")) { S.sel.clear(); return renderFiles(); }
+  if (t.closest("#bClrSearch")) { $("#search").value = ""; S.search = null; S.sel.clear(); return loadFiles(); }
   if (t.closest("#bMk")) {
     const v = await ask({title: "New folder", fields: [{id: "name", label: "Folder name", value: "New folder"}], ok: "Create"});
     if (v) { await api("/api/mkdir", {body: {root: S.root, path: S.path, name: v.name}}); toast("Folder created"); loadFiles(); }

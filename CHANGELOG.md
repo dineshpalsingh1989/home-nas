@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.4 — 2026-12-02
+
+### Fixed
+- **Search results layout**: long locations (e.g. Windows FileHistory backups) squashed file names to one letter and pushed the Size column off the screen. Columns now have fixed widths, names get the most room, and long locations show their **end** ("…/Customer/North") with the full path on hover.
+- While searching, the Upload / New folder buttons are replaced by **Clear search**, and the count reads "5 matches" or "Showing the first 300 matches".
+
 ## v1.3.3 — 2026-12-02
 
 ### Fixed
