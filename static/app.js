@@ -942,13 +942,64 @@ function renderSettings() {
       <form id="siteForm" class="form-row"><div><label for="sn">Name</label><input type="text" id="sn" value="${esc(S.me.site_name)}" maxlength="40" required></div>
       <button class="btn primary">Save</button></form></div>` : ""}
     <div class="panel"><h3>${ic("shield", 18)} 2-step verification</h3><div id="tfaBox"></div></div>
+    ${S.me.is_admin ? `<div class="panel"><h3>${ic("refresh", 18)} Updates</h3><div id="updBox" class="muted">Loading…</div></div>` : ""}
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("backup", 18)} Backup</h3><p class="sub">Keeps a second copy of your files on another USB drive, in case the main disk fails.</p><div id="bkBox" class="muted">Loading…</div></div>` : ""}
     <div class="panel"><h3>Connect from other devices</h3><p class="sub">Open this address in any browser on the home Wi-Fi:</p>
       <code style="font-size:15px">${esc(location.origin)}</code></div>
   </div>`;
   renderTfa();
-  if (S.me.is_admin) loadBackup();
+  if (S.me.is_admin) { loadBackup(); loadUpdates(false); }
 }
+
+// ---------- updates from GitHub ----------
+async function loadUpdates(check) {
+  const box = $("#updBox"); if (!box) return;
+  if (check) box.innerHTML = `<span class="muted">Checking GitHub…</span>`;
+  let u;
+  try { u = await api("/api/admin/update" + (check ? "?check=1" : "")); } catch (e) { box.textContent = e.message; return; }
+  const lastLog = u.log ? `<details style="margin-top:12px"><summary class="muted" style="cursor:pointer">Last update log</summary><pre style="white-space:pre-wrap;font-size:12px;max-height:240px;overflow:auto;background:var(--hover);padding:10px;border-radius:8px">${esc(u.log)}</pre></details>` : "";
+  let status = "";
+  if (!u.is_git) status = `<p style="margin:8px 0 0">Automatic updates need the NAS to be installed with <code>git clone</code> (see the README).</p>`;
+  else if (u.running) status = `<p style="margin:8px 0 0"><b>Updating…</b> downloading, testing and restarting. This takes 1–3 minutes, and the page reloads by itself.</p><div class="bar"><i style="width:60%;animation:none"></i></div>`;
+  else if (check && u.fetched === false) status = `<p style="margin:8px 0 0;color:var(--danger)">Couldn't reach GitHub. Is the Pi online?</p>`;
+  else if (check && !u.behind) status = `<p style="margin:8px 0 0">✅ You're up to date.</p>`;
+  else if (check) status = `<p style="margin:8px 0 6px"><b>New version available: ${esc(u.latest)}</b> (${u.behind} change${u.behind === 1 ? "" : "s"})</p>
+      <ul style="margin:0 0 12px;padding-left:20px">${u.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>
+      <button class="btn primary" id="updNow">${ic("download", 16)}Update now</button>
+      <span class="muted" style="font-size:12.5px;margin-left:8px">If the new version fails its tests, the NAS goes back to the current one by itself.</span>`;
+  box.className = "";
+  box.innerHTML = `<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+      <span>Version <b>${esc(u.current)}</b></span>
+      ${u.is_git && !u.running ? `<button class="btn sm" id="updCheck">Check for updates</button>` : ""}
+      <a class="muted" style="font-size:12.5px" href="https://github.com/dineshpalsingh1989/home-nas/releases" target="_blank" rel="noopener">What's new</a></div>
+    ${status}${u.running ? "" : lastLog}`;
+  if (u.running) waitForUpdate();
+}
+async function waitForUpdate() {
+  if (S.updWaiting) return;
+  S.updWaiting = true;
+  // the NAS restarts during the update, so failed requests are expected for a short while
+  for (let i = 0; i < 120; i++) {
+    await new Promise(r => setTimeout(r, 3000));
+    let u;
+    try { u = await api("/api/admin/update"); } catch { continue; }
+    if (u.running) continue;
+    S.updWaiting = false;
+    if (/UPDATE OK/.test(u.log)) { toast("Updated to " + u.current + " 🎉"); setTimeout(() => location.reload(), 1200); }
+    else { toast("Update failed, still on " + u.current, true); if (S.view === "settings") loadUpdates(false); }
+    return;
+  }
+  S.updWaiting = false;
+}
+$("#view").addEventListener("click", run(async e => {
+  if (S.view !== "settings") return;
+  if (e.target.closest("#updCheck")) return loadUpdates(true);
+  if (e.target.closest("#updNow") && await ask({title: "Update the NAS now?", text: "The NAS restarts for about a minute. Uploads in progress will stop, so wait for them to finish first.", ok: "Update now"})) {
+    await api("/api/admin/update", {body: {}});
+    toast("Update started");
+    loadUpdates(false);
+  }
+}));
 
 function renderTfa(setup) {
   const box = $("#tfaBox"); if (!box) return;

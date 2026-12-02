@@ -181,6 +181,26 @@ change the password ➜ turn on **2-step verification** ➜ add your family unde
 
 > Port 8080 is used because many Pis already run Pi-hole on port 80.
 
+## 🔄 Updating
+
+**Settings ➜ Updates ➜ Check for updates ➜ Update now.** Or from a terminal:
+
+```bash
+bash ~/nas-app/update.sh
+```
+
+The Pi downloads the newest version from GitHub, **runs the tests on the Pi itself**, and restarts.
+If the new version fails its tests, it **goes back to the version you had** automatically. Your accounts, settings and files are never touched.
+
+```mermaid
+flowchart LR
+  A["🔍 Check GitHub"] --> B{"New version?"}
+  B -- no --> Z["✅ Up to date"]
+  B -- yes --> C["⬇️ git pull"] --> D["🧪 Run tests on the Pi"]
+  D -- pass --> E["🔁 Restart services"] --> F["🎉 Updated"]
+  D -- fail --> G["↩️ Go back to the old version"]
+```
+
 ---
 
 ## 📖 Using it
@@ -251,6 +271,7 @@ static/icon*, manifest.json   app icon for "Add to Home Screen"
 config/             Samba, MiniDLNA, account-sync helper
 nas.service         systemd unit (waits for the disk to be mounted)
 install.sh          one-shot installer (safe to run again)
+update.sh           update from GitHub, with automatic roll-back
 ```
 
 **Files on the disk**
@@ -293,4 +314,4 @@ Found a security problem? See **[SECURITY.md](SECURITY.md)**.
 
 ---
 
-<div align="center"><sub>v1.1 · Made with 🍓 on a Raspberry Pi 5</sub></div>
+<div align="center"><sub>Made with 🍓 on a Raspberry Pi 5</sub></div>
