@@ -285,6 +285,46 @@ def note_fail(addr):
         _fails.setdefault(addr, []).append(time.time())
 
 
+# ---------- live activity: what each signed-in device is doing right now ----------
+
+ACTIVE = {}  # session token -> {"t": time, "what": text}; in memory only
+VIDEO_EXT = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".3gp"}
+AUDIO_EXT = {".mp3", ".m4a", ".wav", ".flac", ".ogg", ".aac"}
+IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+
+
+def describe():
+    a, p = request.args, request.path
+    name = (a.get("path") or "").rsplit("/", 1)[-1]
+    loc = lambda: (MAIN_ROOTS.get(a.get("root")) or "USB drive") + (" / " + a["path"] if a.get("path") else "")
+    if p == "/api/list":
+        return "Browsing " + loc()
+    if p == "/api/file":
+        ext = Path(name).suffix.lower()
+        if a.get("dl"):
+            return "Downloading " + name
+        return ("Watching " if ext in VIDEO_EXT else "Listening to " if ext in AUDIO_EXT else "Viewing ") + name
+    if p == "/api/upload":
+        try:
+            pct = int(a.get("offset", 0)) * 100 // max(int(a.get("total", 1)), 1)
+        except ValueError:
+            pct = 0
+        return f"Uploading {name} ({pct}%)"
+    if p == "/api/zip":
+        return "Downloading folder " + (name or loc())
+    if p == "/api/search":
+        return f"Searching for “{a.get('q', '')}”"
+    if p == "/api/trash":
+        return "Looking at trash"
+    if p == "/api/shares" and request.method == "POST":
+        return "Creating a share link"
+    if p == "/api/speedtest":
+        return "Running a speed test"
+    if p.startswith("/api/admin"):
+        return "In the admin panel"
+    return None  # thumbnails, polling etc. don't change what someone is "doing"
+
+
 # ---------- request guard ----------
 
 PUBLIC = {"/api/login", "/api/info"}
@@ -306,6 +346,9 @@ def guard():
     if not row or now - row["seen"] > SESSION_SECS:
         abort(401, "Please log in")
     g.user, g.token = row, tok
+    what = describe()
+    if what:
+        ACTIVE[tok] = {"t": now, "what": what}
     if now - row["seen"] > 30:
         db().execute("UPDATE sessions SET last_seen=?, ip=? WHERE token=?", (now, ip(), tok))
         db().commit()
@@ -453,6 +496,7 @@ def api_login():
 @app.post("/api/logout")
 def api_logout():
     db().execute("DELETE FROM sessions WHERE token=?", (g.token,))
+    ACTIVE.pop(g.token, None)
     log("logout")
     resp = jsonify(ok=True)
     resp.delete_cookie("nas_session")
@@ -597,6 +641,147 @@ def api_zip():
     return zip_response(d)
 
 
+# ---------- thumbnails ----------
+
+THUMBS = DISK / ".nas-thumbs"
+_thumb_slots = threading.Semaphore(2)  # the Pi has 4 cores; leave room for everything else
+
+
+def make_thumb(src, out, video):
+    """Write a ~360px JPEG preview of an image or video to `out`. Returns False if not possible."""
+    tmp = out.with_name(out.stem + ".tmp.jpg")
+    try:
+        if video:
+            for seek in (["-ss", "3"], []):  # 3 s in avoids black intros; short clips fall back to frame 0
+                subprocess.run(["ffmpeg", "-v", "error", "-y", *seek, "-i", str(src), "-frames:v", "1",
+                                "-vf", "scale=360:-2", str(tmp)], capture_output=True, timeout=60)
+                if tmp.exists() and tmp.stat().st_size:
+                    break
+            else:
+                return False
+        else:
+            from PIL import Image, ImageOps
+            with Image.open(src) as im:
+                im.draft("RGB", (720, 720))  # JPEGs decode straight at reduced size: much faster
+                im = ImageOps.exif_transpose(im)  # phone photos come out the right way up
+                im.thumbnail((360, 360))
+                if im.mode in ("RGBA", "LA", "P"):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", im.size, "white")
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    im = bg
+                im.convert("RGB").save(tmp, "JPEG", quality=80)
+        os.replace(tmp, out)
+        return True
+    except Exception:  # broken/odd files (or huge "decompression bomb" images) just get an icon
+        if tmp.exists():
+            tmp.unlink()
+        return False
+
+
+@app.get("/api/thumb")
+def api_thumb():
+    p = resolve(request.args.get("root"), request.args.get("path"), allow_root=False)
+    ext = p.suffix.lower()
+    if not p.is_file() or ext not in IMAGE_EXT | VIDEO_EXT:
+        abort(404, "No preview")
+    st = p.stat()
+    key = hashlib.sha1(f"{p.resolve()}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()
+    out = THUMBS / key[:2] / f"{key}.jpg"
+    failed = out.with_suffix(".fail")
+    if not out.exists():
+        if failed.exists():
+            abort(404, "No preview")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with _thumb_slots:
+            if not out.exists() and not make_thumb(p, out, ext in VIDEO_EXT):
+                failed.touch()  # don't retry a file that can't be previewed
+                abort(404, "No preview")
+    # shortcut: old thumbnails are never cleaned up (tiny files); add a sweep if the cache gets big
+    return send_file(out, mimetype="image/jpeg", max_age=30 * 86400, conditional=True)
+
+
+# ---------- folder sizes (calculated in the background, remembered for 10 minutes) ----------
+
+_dirsize, _dirsize_queued, _ds_lock = {}, set(), threading.Lock()
+_ds_queue = []
+_ds_wake = threading.Event()
+DIRSIZE_TTL = 600
+
+
+def _dirsize_worker():
+    """One worker so a big disk isn't hammered by many walks at once."""
+    while True:
+        _ds_wake.wait()
+        with _ds_lock:
+            key = _ds_queue.pop(0) if _ds_queue else None
+            if not _ds_queue:
+                _ds_wake.clear()
+        if not key:
+            continue
+        total = files = 0
+        for dp, dirs, fs in os.walk(key):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
+            for f in fs:
+                if f.startswith("."):  # half-finished uploads etc. aren't shown, so don't count them
+                    continue
+                try:
+                    total += os.path.getsize(os.path.join(dp, f))
+                    files += 1
+                except OSError:
+                    pass
+        with _ds_lock:
+            _dirsize[key] = (time.time(), total, files)
+            _dirsize_queued.discard(key)
+
+
+threading.Thread(target=_dirsize_worker, daemon=True).start()
+
+
+def dirsize_forget(path):
+    """A file changed: drop cached sizes of every folder that contains it."""
+    s = str(Path(path).resolve())
+    with _ds_lock:
+        for k in [k for k in _dirsize if s == k or s.startswith(k.rstrip(os.sep) + os.sep)]:
+            del _dirsize[k]
+
+
+@app.post("/api/dirsizes")
+def api_dirsizes():
+    j, out, now = body(), {}, time.time()
+    for rel in (j.get("paths") or [])[:500]:
+        key = str(resolve(j.get("root"), rel, allow_root=False).resolve())
+        with _ds_lock:
+            hit = _dirsize.get(key)
+            if (not hit or now - hit[0] > DIRSIZE_TTL) and key not in _dirsize_queued:
+                _dirsize_queued.add(key)
+                _ds_queue.append(key)
+                _ds_wake.set()
+        out[rel] = {"size": hit[1], "files": hit[2]} if hit else None  # None = still counting
+    return jsonify(sizes=out)
+
+
+@app.post("/api/exists")
+def api_exists():
+    """Sizes of files that already exist, so phone backup can skip photos it already uploaded."""
+    j = body()
+    paths = (j.get("paths") or [])[:5000]
+    out = {}
+    for rel in paths:
+        p = resolve(j.get("root"), rel, allow_root=False)
+        out[rel] = p.stat().st_size if p.is_file() else None
+    return jsonify(sizes=out)
+
+
+@app.get("/api/qr")
+def api_qr():
+    text = (request.args.get("text") or "")[:300]
+    svg = qr_svg(text) if text else ""
+    if not svg:
+        abort(404, "QR not available")
+    return app.response_class(svg, mimetype="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+
 def serve_file(p):
     if not p.is_file():
         abort(404, "File not found")
@@ -641,6 +826,7 @@ def api_upload():
         part.unlink()
         abort(409, "A folder with that name already exists")
     os.replace(part, dest)
+    dirsize_forget(dest)
     log("upload", f"{a.get('root')}:{a.get('path')}")
     return jsonify(done=True, size=size)
 
@@ -665,6 +851,7 @@ def api_rename():
     new = src.with_name(clean_name(j.get("name")))
     if new.exists() and new.name.lower() != src.name.lower():
         abort(409, "Something with that name already exists")
+    dirsize_forget(src)
     os.rename(src, new)
     log("rename", f"{j.get('root')}:{j.get('path')} -> {new.name}")
     return jsonify(ok=True)
@@ -684,7 +871,9 @@ def api_move():
             abort(400, "Cannot move a folder into itself")
         if target.exists():
             abort(409, f"'{src.name}' already exists there")
+        dirsize_forget(src)
         os.rename(src, target)
+        dirsize_forget(target)
         log("move", f"{root}:{rel} -> {j.get('dest') or '/'}")
     return jsonify(ok=True)
 
@@ -703,6 +892,7 @@ def api_delete():
         stored = f"{int(time.time() * 1000)}_{secrets.token_hex(4)}"
         td = trash_dir(root)
         td.mkdir(exist_ok=True)
+        dirsize_forget(p)
         os.rename(p, td / stored)
         db().execute("INSERT INTO trash(user_id,root,orig,stored,name,is_dir,size,ts) VALUES(?,?,?,?,?,?,?,?)",
                      (g.user["id"], root, rel, stored, p.name, int(isdir), size, time.time()))
@@ -882,6 +1072,7 @@ def api_trash_restore():
             target = target.with_name(f"{target.stem} (restored){target.suffix}")
         target.parent.mkdir(parents=True, exist_ok=True)
         os.rename(td / row["stored"], target)
+        dirsize_forget(target)
         db().execute("DELETE FROM trash WHERE id=?", (row["id"],))
         log("restore", f"{row['root']}:{row['orig']}")
     return jsonify(ok=True)
@@ -1038,7 +1229,7 @@ def admin_system():
     return jsonify(
         hostname=socket.gethostname(), ips=ips,
         temp=int(read("/sys/class/thermal/thermal_zone0/temp", "0") or 0) / 1000,
-        load=os.getloadavg()[0], cpus=os.cpu_count(),
+        load=os.getloadavg()[0] if hasattr(os, "getloadavg") else 0, cpus=os.cpu_count(),
         mem_total=mem.get("MemTotal", 0), mem_avail=mem.get("MemAvailable", 0),
         uptime=float((read("/proc/uptime", "0").split() or ["0"])[0]),
         services={"smb": active("smbd"), "dlna": active("minidlna")},
@@ -1071,9 +1262,46 @@ def admin_sessions():
     now = time.time()
     rows = db().execute("SELECT s.token,s.created,s.last_seen,s.ip,s.ua,u.username FROM sessions s "
                         "JOIN users u ON u.id=s.user_id ORDER BY s.last_seen DESC").fetchall()
+    def doing(tok):
+        a = ACTIVE.get(tok)
+        return (a["what"], a["t"]) if a and now - a["t"] < 600 else (None, None)
     return jsonify(sessions=[{**{k: r[k] for k in ("created", "last_seen", "ip", "ua", "username")},
                               "id": r["token"][:12], "online": now - r["last_seen"] < ONLINE_SECS,
-                              "current": r["token"] == g.token} for r in rows])
+                              "current": r["token"] == g.token,
+                              "doing": doing(r["token"])[0], "doing_at": doing(r["token"])[1]} for r in rows])
+
+
+@app.get("/api/admin/smb")
+def admin_smb():
+    """Who is connected through Windows File Explorer right now, and which files they have open."""
+    admin_only()
+    try:
+        j = json.loads(subprocess.run(["sudo", "-n", "smbstatus", "--json"], capture_output=True, text=True,
+                                      timeout=10).stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        j = {}
+    sess = {}
+    try:
+        for s in (j.get("sessions") or {}).values():
+            sess[s["server_id"]["pid"]] = {"user": s.get("username"), "ip": s.get("remote_machine"),
+                                           "dialect": s.get("session_dialect"),
+                                           "encryption": (s.get("encryption") or {}).get("cipher") or "",
+                                           "shares": set(), "files": []}
+        for t in (j.get("tcons") or {}).values():
+            pid = t["server_id"]["pid"]
+            if pid in sess and t.get("service") != "IPC$":
+                sess[pid]["shares"].add(t["service"])
+        for f in (j.get("open_files") or {}).values():
+            if f.get("filename") in (".", "", None):
+                continue
+            for o in (f.get("opens") or {}).values():
+                pid = o["server_id"]["pid"]
+                if pid in sess:
+                    sess[pid]["files"].append({"name": f["filename"],
+                                               "write": bool((o.get("access_mask") or {}).get("WRITE_DATA"))})
+    except (KeyError, TypeError, AttributeError):
+        pass  # smbstatus format changed: show what we managed to read
+    return jsonify(sessions=[{**v, "shares": sorted(v["shares"])} for v in sess.values()])
 
 
 @app.delete("/api/admin/sessions/<sid>")
@@ -1083,6 +1311,7 @@ def admin_kick(sid):
     for r in rows:
         if r["token"][:12] == sid:
             db().execute("DELETE FROM sessions WHERE token=?", (r["token"],))
+            ACTIVE.pop(r["token"], None)
             log("signed out user", r["username"])
             return jsonify(ok=True)
     abort(404, "Session not found")
@@ -1114,7 +1343,7 @@ def admin_settings():
 
 BK = {"running": False, "pct": 0, "speed": "", "started": 0, "by": ""}
 _bk_lock = threading.Lock()
-BK_EXCLUDES = [".nas-tmp/", ".nas-trash/", ".nas-smb-recycle/", ".*.part", "$RECYCLE.BIN/",
+BK_EXCLUDES = [".nas-tmp/", ".nas-trash/", ".nas-thumbs/", ".nas-smb-recycle/", ".*.part", "$RECYCLE.BIN/",
                "System Volume Information/"]
 
 

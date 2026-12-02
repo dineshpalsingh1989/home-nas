@@ -1,18 +1,54 @@
 <div align="center">
 
-# 🍓 Home NAS v1.0
+# 🍓 Home NAS
 
 **Your own Google-Drive-style cloud, running on a Raspberry Pi with a USB hard disk.**
 Your files stay at home. No subscriptions, no third-party cloud.
 
 <img src="docs/hero.svg" alt="Cartoon of a smiling Raspberry Pi connected to a smiling hard disk, with a laptop, phone and TV sending it files" width="820">
 
-![version](https://img.shields.io/badge/version-1.0-2563eb)
+[![tests](https://github.com/dineshpalsingh1989/home-nas/actions/workflows/tests.yml/badge.svg)](https://github.com/dineshpalsingh1989/home-nas/actions/workflows/tests.yml)
+[![release](https://img.shields.io/github/v/release/dineshpalsingh1989/home-nas?color=2563eb)](https://github.com/dineshpalsingh1989/home-nas/releases)
+[![license](https://img.shields.io/badge/license-MIT-16a34a)](LICENSE)
 ![platform](https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a)
 ![python](https://img.shields.io/badge/python-3.11-3776ab)
-![tests](https://img.shields.io/badge/tests-passing-16a34a)
+
+**[Screenshots](#-screenshots) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Install](#-install) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
 
 </div>
+
+---
+
+## 📸 Screenshots
+
+<p align="center"><img src="docs/screenshots/files-grid.png" alt="Photos folder in grid view with thumbnails" width="900"></p>
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/admin-live.png" alt="Live activity: who is uploading, watching and browsing right now, plus Windows connections"><br><sub><b>Live activity</b>: what everyone is doing right now, including Windows File Explorer connections</sub></td>
+<td width="50%"><img src="docs/screenshots/files-list.png" alt="List view with folder sizes and file counts"><br><sub><b>List view</b> with folder sizes and file counts</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/drives.png" alt="Drives and system page with two USB drives, health and speed"><br><sub><b>Drives & System</b>: USB 3 / USB 2, health, temperature, speed test</sub></td>
+<td><img src="docs/screenshots/phone-backup.png" alt="Phone backup page with QR code and setup guides"><br><sub><b>Phone backup</b>: one tap, or fully automatic</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/files-grid-dark.png" alt="Grid view in dark mode"><br><sub><b>Dark mode</b> follows your device</sub></td>
+<td><img src="docs/screenshots/settings-backup.png" alt="Settings with 2-step verification and backup schedule"><br><sub><b>Settings</b>: 2-step verification and scheduled backups</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/admin-users.png" alt="Admin users page"><br><sub><b>Users</b>: roles, 2-step status, storage, failed sign-ins</sub></td>
+<td><img src="docs/screenshots/share-links.png" alt="Shared links page"><br><sub><b>Share links</b> with expiry, password and download count</sub></td>
+</tr>
+</table>
+
+<p align="center">
+<img src="docs/screenshots/mobile.png" alt="Phone view" height="520">&nbsp;&nbsp;
+<img src="docs/screenshots/login.png" alt="Sign-in page" height="260">&nbsp;&nbsp;
+<img src="docs/screenshots/public-link.png" alt="What someone sees when they open a share link" height="260">
+</p>
+
+<sub>Screenshots use demo data.</sub>
 
 ---
 
@@ -22,7 +58,11 @@ Your files stay at home. No subscriptions, no third-party cloud.
 |---|---|---|
 | 🔐 | **Sign-in for each family member** | Private *My Files* per person, plus a *Shared* folder for everyone |
 | 🖱️ | **Drag & drop uploads** | Files *and whole folders*, big files sent in 8 MB pieces, live **speed + time left** |
+| 🖼️ | **Thumbnails & grid view** | Photo and video thumbnails (Pillow + ffmpeg), cached, phone photos the right way up |
+| 📏 | **Folder sizes** | Total size and file count for every folder, counted in the background |
 | 👀 | **Preview** | Photos, videos, music, PDFs and text, with ← → to flip through |
+| 📱 | **Phone backup** | One tap (skips photos already backed up) or automatic with FolderSync / PhotoSync, plus a QR code to open it |
+| 📡 | **Live activity** | See who's uploading, watching or browsing right now, and which files Windows users have open |
 | 🔗 | **Share links** | Expiry date, optional password, download counter |
 | 🗜️ | **Folder → zip** | Download any folder as a zip, streamed (no temp files) |
 | 🗑️ | **Trash** | Deletes are restorable for 30 days |
@@ -30,7 +70,7 @@ Your files stay at home. No subscriptions, no third-party cloud.
 | 🔌 | **Drives page** | Every USB drive: size, free space, USB 2 / USB 3 speed, health (SMART), eject |
 | 🪟 | **Windows network drive** | Open it in File Explorer (SMB3), same username & password |
 | 📺 | **Watch on TV** | Smart TVs find it as a DLNA media server |
-| 👥 | **Admin panel** | Users, who's online (device, IP), sign anyone out, full activity log |
+| 👥 | **Admin panel** | Users, devices and IPs, sign anyone out, full history |
 | 🛡️ | **Security** | 2-step codes (Google / Microsoft Authenticator), lockouts, strict CSP |
 | 🌗 | **Looks good everywhere** | Dark mode, works on phones |
 
@@ -202,11 +242,12 @@ It works like being at home, and **nothing is opened on your router**. Please do
 ## 🗂️ What's in the repo
 
 ```
-app.py              backend: API, auth, shares, backup, drives (one file, ~1,040 lines)
+app.py              backend: API, auth, shares, backup, drives, thumbnails (one file)
 test_app.py         self-check, runs during install
 static/index.html   web app: layout and styles
 static/app.js       web app: everything you click
 static/share.*      public page for share links
+static/icon*, manifest.json   app icon for "Add to Home Screen"
 config/             Samba, MiniDLNA, account-sync helper
 nas.service         systemd unit (waits for the disk to be mounted)
 install.sh          one-shot installer (safe to run again)
@@ -229,15 +270,27 @@ install.sh          one-shot installer (safe to run again)
 python3 test_app.py      # ➜ ALL TESTS PASSED
 ```
 
-They cover sign-in, CSRF, path traversal, chunked upload, HTML-as-text, rename/move/search, trash and restore, the admin panel, 2-step codes (RFC 6238 test vector), lockout, zips, share links (passwords, escaping a shared folder) and the rsync backup engine.
+They cover sign-in, CSRF, path traversal, chunked upload, HTML-as-text, rename/move/search, trash and restore, the admin panel, 2-step codes (RFC 6238 test vector), lockout, zips, share links (passwords, escaping a shared folder), the rsync backup engine, thumbnails (photo, transparent PNG, broken file, video), folder sizes, phone-backup dedupe and live activity.
+They run on every push with **GitHub Actions**.
+
+## 🤝 Contributing
+
+Issues and pull requests are welcome. Please run `python3 test_app.py` before sending a change.
+Found a security problem? See **[SECURITY.md](SECURITY.md)**.
+
+## 📄 License
+
+[MIT](LICENSE)
 
 ## 🛣️ Roadmap
 
-- [ ] Photo thumbnails and grid view
+- [x] Photo thumbnails and grid view *(v1.1)*
+- [x] Phone photo backup *(v1.1)*
+- [x] Live activity *(v1.1)*
+- [ ] Phone alerts (Telegram) when a backup fails, the disk fills up or someone keeps failing to sign in
 - [ ] Storage limits per user
-- [ ] Email alert when a backup fails or a disk reports problems
-- [ ] Automatic phone photo backup
+- [ ] Photo timeline (by date taken) and albums
 
 ---
 
-<div align="center"><sub>v1.0 · Made with 🍓 on a Raspberry Pi 5</sub></div>
+<div align="center"><sub>v1.1 · Made with 🍓 on a Raspberry Pi 5</sub></div>

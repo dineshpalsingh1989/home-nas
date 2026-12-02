@@ -1,0 +1,26 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"   # same as Raspberry Pi OS Bookworm
+
+      - name: Install the same library versions the Pi uses
+        run: pip install "flask==2.2.*" "werkzeug==2.2.*" waitress qrcode pillow
+
+      - name: Backend self-check
+        run: python test_app.py
+
+      - name: JavaScript syntax check
+        run: |
+          node --check static/app.js
+          node --check static/share.js

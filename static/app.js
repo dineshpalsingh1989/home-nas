@@ -35,6 +35,9 @@ const P = {  // icon paths (24x24, stroke)
   link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   backup:'<path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7v5l3 2"/><path d="M17 3l4 0 0 4"/>',
+  grid:'<rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/>',
+  phone:'<rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/>',
+  activity:'<path d="M3 12h4l3-8 4 16 3-8h4"/>',
 };
 const ic = (n, s = 18) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
 
@@ -165,7 +168,7 @@ async function start() {
 // ---------- navigation ----------
 function renderNav() {
   const items = S.me.roots.map(r => ({id: "files:" + r, label: rootName(r), icon: rootIcon(r)}));
-  items.push({id: "links", label: "Shared links", icon: "link"}, {id: "trash", label: "Trash", icon: "trash"}, {sep: 1});
+  items.push({id: "links", label: "Shared links", icon: "link"}, {id: "phone", label: "Phone backup", icon: "phone"}, {id: "trash", label: "Trash", icon: "trash"}, {sep: 1});
   if (S.me.is_admin) items.push({id: "admin", label: "Admin", icon: "shield"}, {id: "system", label: "Drives & System", icon: "chip"});
   items.push({id: "settings", label: "Settings", icon: "gear"});
   const cur = S.view === "files" ? "files:" + S.root : S.view;
@@ -185,10 +188,10 @@ $("#searchIcon").outerHTML = ic("search", 16);
 
 function go(view, root, path) {
   S.view = view; S.root = root; S.path = path; S.sel.clear(); S.search = null; $("#search").value = "";
-  clearInterval(S.sysTimer); clearTimeout(S.bkTimer);
+  clearInterval(S.sysTimer); clearTimeout(S.bkTimer); clearTimeout(S.liveTimer);
   $("#searchBox").classList.toggle("hidden", view !== "files");
   renderNav();
-  ({files: loadFiles, trash: loadTrash, admin: loadAdmin, settings: renderSettings, system: openSystem, links: loadLinks})[view]();
+  ({files: loadFiles, trash: loadTrash, admin: loadAdmin, settings: renderSettings, system: openSystem, links: loadLinks, phone: renderPhone})[view]();
 }
 
 // ---------- files ----------
@@ -217,6 +220,60 @@ function sorted() {
     (k === "name" ? a.name.localeCompare(b.name, undefined, {numeric: true, sensitivity: "base"}) : (a[k] - b[k])) * dir);
 }
 const itemPath = it => it.path ?? join(S.path, it.name);
+const THUMB_RE = /\.(jpe?g|png|gif|webp|bmp|mp4|mov|mkv|webm|avi|m4v|3gp)$/i, VIDEO_RE = /\.(mp4|mov|mkv|webm|avi|m4v|3gp)$/i;
+const thumbUrl = it => "/api/thumb?" + qs({root: S.root, path: itemPath(it), v: Math.floor(it.mtime)});
+const canThumb = it => !it.dir && THUMB_RE.test(it.name);
+function prefGet(k, d) { try { return localStorage.getItem(k) || d; } catch { return d; } }
+function prefSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+S.layout = prefGet("nas-layout", "list");
+// a thumbnail that fails to load is swapped for the normal file icon (no inline onerror: CSP)
+$("#view").addEventListener("error", e => {
+  const img = e.target;
+  if (img.tagName !== "IMG" || !img.dataset.i) return;
+  const it = S.list[img.dataset.i]; if (!it) return;
+  const span = document.createElement("span"); span.innerHTML = fileIcon(it); img.replaceWith(span.firstChild);
+}, true);
+
+// folder sizes are counted on the NAS in the background; show "…" until they arrive
+S.dsz = {};
+const dsKey = it => S.root + ":" + itemPath(it);
+function dsText(v) { return v ? `${size(v.size)}<span class="hide-m" style="opacity:.7"> · ${v.files.toLocaleString()} file${v.files === 1 ? "" : "s"}</span>` : `<span title="Counting…">…</span>`; }
+const dirSizeHtml = (it, i) => `<span data-dsize="${i}">${dsText(S.dsz[dsKey(it)])}</span>`;
+async function fillDirSizes() {
+  const gen = (S.dsGen = (S.dsGen || 0) + 1), root = S.root;
+  for (let tries = 0; tries < 120 && gen === S.dsGen; tries++) {
+    const dirs = (S.list || []).map((it, i) => [it, i]).filter(([it]) => it.dir);
+    if (!dirs.length) return;
+    let sizes;
+    try { ({sizes} = await api("/api/dirsizes", {body: {root, paths: dirs.map(([it]) => itemPath(it))}})); } catch { return; }
+    if (gen !== S.dsGen) return;  // user moved to another folder
+    let missing = 0;
+    for (const [it, i] of dirs) {
+      const v = sizes[itemPath(it)];
+      if (!v) { missing++; continue; }
+      S.dsz[dsKey(it)] = v; it.size = v.size;  // lets "sort by size" include folders
+      const el = document.querySelector(`[data-dsize="${i}"]`); if (el) el.innerHTML = dsText(v);
+    }
+    if (!missing) return;
+    await new Promise(r => setTimeout(r, tries < 10 ? 1000 : 3000));
+  }
+}
+
+function gridCard(it, i) {
+  const p = itemPath(it), sel = S.sel.has(p);
+  return `<div class="gi ${sel ? "sel" : ""}" data-i="${i}" draggable="true">
+    <input type="checkbox" class="ck gck" data-ck="${i}" ${sel ? "checked" : ""} aria-label="Select ${esc(it.name)}">
+    <div class="gacts">
+      <button class="icon-btn" data-act="share" data-i="${i}" title="Get share link" aria-label="Get share link">${ic("link", 16)}</button>
+      <button class="icon-btn" data-act="dl" data-i="${i}" title="${it.dir ? "Download as zip" : "Download"}" aria-label="Download">${ic("download", 16)}</button>
+      <button class="icon-btn" data-act="ren" data-i="${i}" title="Rename" aria-label="Rename">${ic("edit", 16)}</button>
+      <button class="icon-btn" data-act="del" data-i="${i}" title="Move to trash" aria-label="Move to trash">${ic("trash", 16)}</button>
+    </div>
+    <div class="thumb" data-open="${i}">${canThumb(it) ? `<img src="${thumbUrl(it)}" alt="" loading="lazy" data-i="${i}">` : fileIcon(it)}
+      ${VIDEO_RE.test(it.name) ? `<span class="play">▶ video</span>` : ""}</div>
+    <div class="cap" data-open="${i}"><b title="${esc(it.name)}">${esc(it.name)}</b><span class="muted">${it.dir ? "Folder · " + dirSizeHtml(it, i) : size(it.size) + " · " + when(it.mtime)}</span></div>
+  </div>`;
+}
 
 function renderFiles() {
   renderCrumbs();
@@ -234,9 +291,12 @@ function renderFiles() {
       <button class="btn" id="bMk">${ic("plus", 16)}New folder</button>`}
     <span class="grow"></span>
     <span class="muted hide-m">${list.length} item${list.length === 1 ? "" : "s"}${S.truncated ? " (first 300)" : ""}</span>
+    <span class="seg" role="group" aria-label="Layout">
+      <button id="bList" class="${S.layout === "list" ? "on" : ""}" title="List view" aria-label="List view">${ic("menu", 16)}</button>
+      <button id="bGrid" class="${S.layout === "grid" ? "on" : ""}" title="Grid view (thumbnails)" aria-label="Grid view">${ic("grid", 16)}</button></span>
     <button class="icon-btn" id="bRef" title="Refresh" aria-label="Refresh">${ic("refresh")}</button>
   </div>
-  <div class="content">${list.length ? `
+  <div class="content">${list.length && S.layout === "grid" ? `<div class="grid ${n ? "selecting" : ""}">${list.map(gridCard).join("")}</div>` : list.length ? `
     <div class="files"><table>
       <thead><tr>
         <th style="width:36px"><input type="checkbox" class="ck" id="ckAll" aria-label="Select all" ${n && n === list.length ? "checked" : ""}></th>
@@ -250,10 +310,10 @@ function renderFiles() {
         const p = itemPath(it);
         return `<tr data-i="${i}" draggable="true" class="${S.sel.has(p) ? "sel" : ""}">
         <td><input type="checkbox" class="ck" data-ck="${i}" ${S.sel.has(p) ? "checked" : ""} aria-label="Select ${esc(it.name)}"></td>
-        <td class="n"><div class="name" data-open="${i}">${fileIcon(it)}<span title="${esc(it.name)}">${esc(it.name)}</span></div></td>
+        <td class="n"><div class="name" data-open="${i}">${canThumb(it) ? `<img class="th" src="${thumbUrl(it)}" alt="" loading="lazy" data-i="${i}">` : fileIcon(it)}<span title="${esc(it.name)}">${esc(it.name)}</span></div></td>
         ${S.search ? `<td class="muted hide-m">${esc(p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : rootName(S.root))}</td>` : ""}
         <td class="muted hide-m" title="${esc(fullDate(it.mtime))}">${when(it.mtime)}</td>
-        <td class="muted right">${it.dir ? "—" : size(it.size)}</td>
+        <td class="muted right">${it.dir ? dirSizeHtml(it, i) : size(it.size)}</td>
         <td><div class="row-actions">
           <button class="icon-btn" data-act="share" data-i="${i}" title="Get share link" aria-label="Get share link">${ic("link")}</button>
           <button class="icon-btn" data-act="dl" data-i="${i}" title="${it.dir ? "Download as zip" : "Download"}" aria-label="Download">${ic("download")}</button>
@@ -263,6 +323,7 @@ function renderFiles() {
       </tbody></table></div>`
     : `<div class="empty">${S.search ? ic("search", 56) + "<h3>No matches</h3>" : ic("folder", 64) + "<h3>This folder is empty</h3><p>Drag files here or use Upload.</p>"}</div>`}
   </div>`;
+  fillDirSizes();
 }
 
 $("#view").addEventListener("click", run(async e => {
@@ -271,6 +332,7 @@ $("#view").addEventListener("click", run(async e => {
   if (t.closest("#bUp")) return $("#pickFiles").click();
   if (t.closest("#bUpDir")) return $("#pickFolder").click();
   if (t.closest("#bRef")) return loadFiles();
+  if (t.closest("#bList") || t.closest("#bGrid")) { S.layout = t.closest("#bGrid") ? "grid" : "list"; prefSet("nas-layout", S.layout); return renderFiles(); }
   if (t.closest("#bClr")) { S.sel.clear(); return renderFiles(); }
   if (t.closest("#bMk")) {
     const v = await ask({title: "New folder", fields: [{id: "name", label: "Folder name", value: "New folder"}], ok: "Create"});
@@ -373,7 +435,7 @@ $("#search").addEventListener("search", e => { if (!e.target.value && S.search) 
 // drag rows onto folders / breadcrumbs to move
 let dragPaths = null;
 $("#view").addEventListener("dragstart", e => {
-  const tr = e.target.closest("tr[data-i]"); if (!tr) return;
+  const tr = e.target.closest("[data-i][draggable]"); if (!tr) return;
   const p = itemPath(S.list[tr.dataset.i]);
   dragPaths = S.sel.has(p) ? [...S.sel] : [p];
   e.dataTransfer.setData("text/plain", dragPaths.join("\n")); e.dataTransfer.effectAllowed = "move";
@@ -381,7 +443,7 @@ $("#view").addEventListener("dragstart", e => {
 $("#view").addEventListener("dragend", () => dragPaths = null);
 function moveTarget(e) {
   if (!dragPaths) return null;
-  const tr = e.target.closest("tr[data-i]");
+  const tr = e.target.closest("[data-i][draggable]");
   if (tr && S.list[tr.dataset.i].dir) return {el: tr, dest: itemPath(S.list[tr.dataset.i])};
   const cb = e.target.closest("[data-crumb]");
   if (cb && cb.dataset.crumb !== S.path) return {el: cb, dest: cb.dataset.crumb};
@@ -455,9 +517,8 @@ function tickSpeed() {
   UP.lastSent = UP.sent; UP.lastT = now; updateUpTitle();
 }
 
-function enqueue(entries) {  // entries: [{file, rel}]
+function enqueue(entries, root = S.root, base = S.path) {  // entries: [{file, rel}]
   if (!entries.length) return;
-  const root = S.root, base = S.path;
   $("#uploads").classList.remove("hidden");
   for (const {file, rel} of entries) {
     const row = document.createElement("div"); row.className = "up";
@@ -583,7 +644,7 @@ $("#view").addEventListener("click", run(async e => {
 const loadAdmin = run(async () => {
   $("#crumbs").innerHTML = `<button>Admin</button>`;
   const tab = S.adminTab;
-  const tabs = `<div class="tabs">${[["users", "Users"], ["online", "Who's online"], ["log", "Activity"]].map(([k, l]) =>
+  const tabs = `<div class="tabs">${[["users", "Users"], ["online", "Live activity"], ["log", "History"]].map(([k, l]) =>
     `<button class="tab ${k === tab ? "active" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>`;
   let body = "";
   if (tab === "users") {
@@ -615,16 +676,29 @@ const loadAdmin = run(async () => {
         <button class="icon-btn" data-u="del" data-id="${u.id}" data-name="${esc(u.username)}" title="Delete user" aria-label="Delete user">${ic("trash")}</button>`}
       </div></td></tr>`).join("")}</tbody></table></div>`;
   } else if (tab === "online") {
-    const {sessions} = await api("/api/admin/sessions");
-    body = sessions.length ? `<div class="files"><table><thead><tr><th>User</th><th>Device</th><th class="hide-m">IP address</th><th class="hide-m">Signed in</th><th>Last active</th><th></th></tr></thead>
-    <tbody>${sessions.map(s => `<tr>
+    const [{sessions}, smb] = await Promise.all([api("/api/admin/sessions"), api("/api/admin/smb").catch(() => ({sessions: []}))]);
+    const live = sessions.filter(s => s.online), idle = sessions.filter(s => !s.online);
+    const row = s => `<tr>
       <td><span class="dot ${s.online ? "on" : ""}"></span><b>${esc(s.username)}</b></td>
-      <td>${esc(device(s.ua))}${s.current ? ' <span class="badge">This device</span>' : ""}</td>
+      <td style="white-space:normal">${s.doing ? `${esc(s.doing)} <span class="muted">· ${when(s.doing_at)}</span>` : '<span class="muted">—</span>'}</td>
+      <td class="hide-m">${esc(device(s.ua))}${s.current ? ' <span class="badge">You</span>' : ""}</td>
       <td class="muted hide-m">${esc(s.ip)}</td>
-      <td class="muted hide-m">${when(s.created)}</td>
       <td class="muted">${s.online ? "Active now" : when(s.last_seen)}</td>
-      <td class="right">${s.current ? "" : `<button class="btn sm danger" data-kick="${esc(s.id)}">Sign out</button>`}</td></tr>`).join("")}
-    </tbody></table></div>` : `<div class="empty"><h3>No one is signed in</h3></div>`;
+      <td class="right">${s.current ? "" : `<button class="btn sm danger" data-kick="${esc(s.id)}">Sign out</button>`}</td></tr>`;
+    const head = `<thead><tr><th>User</th><th>Doing</th><th class="hide-m">Device</th><th class="hide-m">IP address</th><th>Last active</th><th></th></tr></thead>`;
+    body = `<p class="muted" style="margin:0 0 12px">${ic("activity", 14)} Live: updates every 5 seconds.</p>
+    <h3 style="margin:0 0 10px">On the website (${live.length} online)</h3>
+    ${live.length ? `<div class="files"><table>${head}<tbody>${live.map(row).join("")}</tbody></table></div>` : `<div class="panel muted">Nobody is using the website right now.</div>`}
+    <h3 style="margin:22px 0 10px">${ic("pc", 18)} Windows File Explorer (${smb.sessions.length} connected)</h3>
+    ${smb.sessions.length ? `<div class="files"><table><thead><tr><th>User</th><th>Computer</th><th>Folders open</th><th>Files open now</th><th class="hide-m">Security</th></tr></thead><tbody>
+      ${smb.sessions.map(c => `<tr><td><span class="dot on"></span><b>${esc(c.user)}</b></td><td class="muted">${esc(c.ip)}</td>
+        <td>${esc(c.shares.join(", ") || "—")}</td>
+        <td style="white-space:normal">${c.files.length ? c.files.slice(0, 5).map(f => `${f.write ? "✏️" : "📄"} ${esc(f.name.split("/").pop())}`).join("<br>") + (c.files.length > 5 ? `<br><span class="muted">+${c.files.length - 5} more</span>` : "") : '<span class="muted">—</span>'}</td>
+        <td class="muted hide-m">${esc(c.dialect)}${c.encryption ? " · 🔒 " + esc(c.encryption) : ""}</td></tr>`).join("")}</tbody></table></div>`
+      : `<div class="panel muted">No computers connected through File Explorer.</div>`}
+    ${idle.length ? `<h3 style="margin:22px 0 10px">Signed in, not active</h3><div class="files"><table>${head}<tbody>${idle.map(row).join("")}</tbody></table></div>` : ""}`;
+    clearTimeout(S.liveTimer);
+    S.liveTimer = setTimeout(() => S.view === "admin" && S.adminTab === "online" && loadAdmin(), 5000);
   } else {
     const {users} = await api("/api/admin/users");
     const f = S.logUser || "";
@@ -794,6 +868,65 @@ async function speedTest() {
   } catch (e) { out(`<span style="color:var(--danger)">Test failed: ${esc(e.message)}</span>`); }
   S.speedBusy = false; btn();
 }
+
+// ---------- phone backup ----------
+const isIOS = /iPhone|iPad/.test(navigator.userAgent), isAndroid = /Android/.test(navigator.userAgent);
+function renderPhone() {
+  $("#crumbs").innerHTML = `<button>Phone backup</button>`;
+  const host = location.hostname, dev = prefGet("nas-device", isIOS ? "iPhone" : isAndroid ? "Android phone" : "My phone");
+  const smbUrl = `smb://${host}`;
+  const kv = rows => `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>`;
+  const android = `<div class="panel"><h3>🤖 Android: fully automatic</h3>
+    <p class="sub">The free app <b>FolderSync</b> copies new photos to the NAS by itself whenever the phone is on the home Wi-Fi.</p>
+    <ol class="steps">
+      <li>Install <b>FolderSync</b> from the Play Store.</li>
+      <li><b>Accounts → + → SMB</b> and enter:${kv([["Server", host], ["Username", S.me.username], ["Password", "your NAS password"], ["Share", "My Files"], ["SMB version", "SMB3 (auto)"]])}</li>
+      <li><b>Folderpairs → +</b>: Local folder <b>DCIM/Camera</b> → Remote folder <b>/Phone Backup/Android</b>.</li>
+      <li>Sync type <b>To remote folder</b>, schedule <b>every hour</b>, tick <b>Only on Wi-Fi</b>. Don't tick "delete source files".</li>
+    </ol></div>`;
+  const ios = `<div class="panel"><h3>🍎 iPhone: automatic</h3>
+    <p class="sub">The app <b>PhotoSync</b> can send new photos to the NAS automatically. The built-in <b>Files</b> app works for copying by hand.</p>
+    <ol class="steps">
+      <li>Install <b>PhotoSync</b> from the App Store → <b>Settings → Configure → SMB → Add new</b>:${kv([["Server", host], ["Login", S.me.username], ["Password", "your NAS password"], ["Directory", "/My Files/Phone Backup/iPhone"]])}</li>
+      <li>Turn on <b>Autotransfer</b> (needs PhotoSync Premium) to send new photos when you get home.</li>
+      <li><b>Free option, by hand:</b> Files app → <b>⋯ → Connect to Server</b> → <code>${esc(smbUrl)}</code> → sign in → copy photos into <b>My Files</b>.</li>
+    </ol></div>`;
+  $("#view").innerHTML = `<div class="content" style="padding-top:18px;max-width:860px">
+    <div class="panel"><h3>${ic("upload", 18)} Back up now, from this device</h3>
+      <p class="sub">Choose your photos and videos (you can select all). Ones already on the NAS are <b>skipped automatically</b>, so run it as often as you like. They're saved in <b>My Files → Phone Backup → ${esc(dev)} → year-month</b>.</p>
+      <div class="form-row"><div><label for="devName">This device's name</label><input type="text" id="devName" value="${esc(dev)}" maxlength="40"></div>
+        <button class="btn primary" id="pbGo">${ic("upload", 16)}Choose photos & videos</button></div>
+      <div id="pbRes" style="margin-top:12px"></div>
+      <input type="file" id="pbPick" multiple accept="image/*,video/*" hidden></div>
+    <div class="panel" style="display:flex;gap:20px;align-items:center;flex-wrap:wrap">
+      <img src="/api/qr?${qs({text: location.origin})}" alt="QR code to open the NAS" width="140" height="140" style="background:#fff;border-radius:10px;padding:6px">
+      <div style="flex:1;min-width:220px"><h3>${ic("phone", 18)} Open the NAS on your phone</h3>
+        <p class="sub" style="margin:0">Scan this with the phone camera (on the home Wi-Fi). Then use <b>Share → Add to Home Screen</b> (iPhone) or <b>⋮ → Add to Home screen</b> (Android) to get an app icon.</p></div></div>
+    ${isIOS ? ios + android : android + ios}
+  </div>`;
+}
+$("#view").addEventListener("click", e => {
+  if (S.view !== "phone" || !e.target.closest("#pbGo")) return;
+  prefSet("nas-device", $("#devName").value.trim() || "My phone");
+  $("#pbPick").click();
+});
+$("#view").addEventListener("change", run(async e => {
+  if (e.target.id !== "pbPick") return;
+  const files = [...e.target.files].filter(f => !f.name.startsWith(".")); e.target.value = "";
+  if (!files.length) return;
+  const dev = (prefGet("nas-device", "My phone").replace(/[\\/:*?"<>|]/g, "-").replace(/^\.+/, "") || "My phone");
+  const month = f => { const d = new Date(f.lastModified || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
+  const jobs = files.map(f => ({file: f, rel: `Phone Backup/${dev}/${month(f)}/${f.name.replace(/[\\/:*?"<>|]/g, "_")}`}));
+  $("#pbRes").textContent = `Checking ${jobs.length} files…`;
+  const sizes = {};
+  for (let i = 0; i < jobs.length; i += 1000) {
+    Object.assign(sizes, (await api("/api/exists", {body: {root: "home", paths: jobs.slice(i, i + 1000).map(j => j.rel)}})).sizes);
+  }
+  const todo = jobs.filter(j => sizes[j.rel] !== j.file.size);
+  $("#pbRes").innerHTML = `<b>${todo.length} new</b> to upload · <span class="muted">${jobs.length - todo.length} already backed up</span>`;
+  if (todo.length) enqueue(todo, "home", "");
+  else toast("Everything is already backed up 🎉");
+}));
 
 // ---------- settings ----------
 function renderSettings() {
