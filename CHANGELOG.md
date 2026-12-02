@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.3.2 — 2026-12-02
+
+### Fixed
+- The one-line installer stopped to ask for a sudo password even on Pis where sudo needs none (it used `sudo -v`). It now only asks when your sudo really requires a password.
+
 ## v1.3.1 — 2026-12-02
 
 ### Fixed

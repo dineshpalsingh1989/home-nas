@@ -24,7 +24,8 @@ say ""
 [ "$(id -u)" -ne 0 ] || die "Run this as your normal user, not as root. It asks for sudo when it needs it."
 command -v apt-get >/dev/null || die "This installer needs Raspberry Pi OS or Debian."
 [ -r /dev/tty ] || die "Run this in a terminal (it needs to ask you a few questions)."
-sudo -v || die "Your user needs sudo rights."
+# "sudo true" (not "sudo -v"): -v asks for a password even when this user's sudo needs none
+sudo true || die "Your user needs sudo rights."
 
 # ---------------------------------------------------------------- 1. storage
 say "${B}1/3  Where should files be stored?${N}"
