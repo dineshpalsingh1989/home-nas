@@ -151,35 +151,74 @@ sequenceDiagram
 
 ## 🧰 What you need
 
-- **Raspberry Pi 5** (a Pi 4 works too) with Raspberry Pi OS **Bookworm**, user `pi`
-- A **USB hard disk**: plug it into a **blue USB 3 port** (about 4× faster than black USB 2)
+- **Raspberry Pi 5** (a Pi 4 works too) with Raspberry Pi OS **Bookworm** (any username)
+- A **USB hard disk** (exFAT, NTFS, FAT32 or ext4). Plug it into a **blue USB 3 port**, about 4× faster than black USB 2
 - *(optional)* a **second USB disk** for backups
 - A network cable to the router is best; 5 GHz Wi-Fi is fine
 
-## 🚀 Install
+## 🚀 Install: one line
 
-**1. Mount the disk at `/mnt/nas`.** Your existing files stay where they are, nothing gets formatted.
+Open a terminal on the Pi (or SSH / PuTTY into it) and paste:
 
 ```bash
-lsblk -o NAME,SIZE,FSTYPE,LABEL,UUID      # find your disk's UUID
-sudo mkdir -p /mnt/nas
-# exFAT example; uid/gid 33 = www-data, which the NAS uses to read and write
+curl -fsSL https://raw.githubusercontent.com/dineshpalsingh1989/home-nas/main/get.sh | bash
+```
+
+It asks you **three simple things**, then does the rest:
+
+```text
+🍓 Home NAS installer
+
+1/3  Where should files be stored?
+  1) Backup Plus  /dev/sda1 · 932GB · exfat
+  0) No USB disk, use the SD card
+Choose [1]: 1
+Use Backup Plus (932GB, exfat) for the NAS?
+Nothing on it is erased. Your existing files stay and show up as "Hard Disk" for admins.
+[Y/n]: y
+✓ /dev/sda1 is mounted at /mnt/nas and will be every time the Pi starts
+
+2/3  Admin account
+Admin username [admin]: alex
+Admin password (at least 6 characters): ••••••••
+Type it again: ••••••••
+
+3/3  Installing (takes a few minutes the first time)
+ALL TESTS PASSED
+
+✅ Home NAS is ready!
+
+   Open in a browser:   http://192.168.1.50
+                  or:   http://raspberrypi.local
+   Windows Explorer:    \\192.168.1.50
+   Port:                80 (the normal web port, so no number needed)
+   Sign in as:          alex with the password you chose
+```
+
+**Smart choices it makes for you**
+
+| | |
+|---|---|
+| 🔌 **Web port** | Uses **80** if it's free, so the address needs no number. If something else already uses it (like Pi-hole), it picks the next free port (8080, 8081, …) and shows it. Running the installer again keeps the same port. |
+| 💾 **Disk** | Lists your USB disks and **never formats them**. Sets them up to mount every time the Pi starts. Works with exFAT, NTFS, FAT32 and ext4. |
+| 🌐 **Network** | Windows sharing is limited to this Pi's own home network, detected automatically. |
+| 👤 **User** | Works with any Linux username, not just `pi`. |
+| ♻️ **Run it again** | Safe. Keeps your accounts, port, disk and settings, and just updates. |
+
+Then sign in ➜ turn on **2-step verification** (Settings) ➜ add your family (Admin).
+
+<details>
+<summary>Install by hand instead</summary>
+
+```bash
+# 1. mount your disk at /mnt/nas (exFAT example; uid/gid 33 = www-data, which the NAS runs as)
 echo 'UUID=XXXX-XXXX /mnt/nas exfat defaults,nofail,uid=33,gid=33,dmask=0007,fmask=0007,iocharset=utf8,x-systemd.device-timeout=15 0 0' | sudo tee -a /etc/fstab
-sudo systemctl daemon-reload && sudo mount /mnt/nas
-```
-
-**2. Get the code and install.** This installs the packages, runs the tests, and starts the web app, Samba and MiniDLNA.
-
-```bash
+sudo mkdir -p /mnt/nas && sudo systemctl daemon-reload && sudo mount /mnt/nas
+# 2. download and install
 git clone https://github.com/dineshpalsingh1989/home-nas.git ~/nas-app
-cd ~/nas-app && bash install.sh
-cat ~/nas-app/admin-password.txt          # first admin password
+bash ~/nas-app/install.sh                 # prints the address; first admin password is in admin-password.txt
 ```
-
-**3. Open `http://<pi-address>:8080`**, sign in as `admin`, then:
-change the password ➜ turn on **2-step verification** ➜ add your family under **Admin**.
-
-> Port 8080 is used because many Pis already run Pi-hole on port 80.
+</details>
 
 ## 🔄 Updating
 
@@ -270,7 +309,8 @@ static/share.*      public page for share links
 static/icon*, manifest.json   app icon for "Add to Home Screen"
 config/             Samba, MiniDLNA, account-sync helper
 nas.service         systemd unit (waits for the disk to be mounted)
-install.sh          one-shot installer (safe to run again)
+get.sh              one-line installer: asks for disk + admin, then runs install.sh
+install.sh          sets everything up, picks a free port (safe to run again)
 update.sh           update from GitHub, with automatic roll-back
 ```
 

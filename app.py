@@ -16,6 +16,7 @@ import socket
 import sqlite3
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -59,9 +60,10 @@ CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, started REAL, finishe
 """
 
 
-def init():
-    for d in (HOMES, SHARED, TRASH):
-        d.mkdir(parents=True, exist_ok=True)
+def init(default_admin=True, make_dirs=True):
+    if make_dirs:
+        for d in (HOMES, SHARED, TRASH):
+            d.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(DB_PATH)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
@@ -71,7 +73,7 @@ def init():
         except sqlite3.OperationalError:
             pass
     con.execute("INSERT OR IGNORE INTO settings VALUES('secret',?)", (secrets.token_hex(32),))
-    if not con.execute("SELECT 1 FROM users").fetchone():
+    if default_admin and not con.execute("SELECT 1 FROM users").fetchone():
         pw = secrets.token_urlsafe(9)
         con.execute("INSERT INTO users(username,pw,is_admin,created) VALUES('admin',?,1,?)",
                     (generate_password_hash(pw), time.time()))
@@ -1529,7 +1531,32 @@ def admin_update_start():
     return jsonify(ok=True)
 
 
+def create_admin_cli(name):
+    """`python3 app.py create-admin <name>` with the password on stdin. Used by the installer.
+    Creates the account, or resets its password and makes it an admin if it already exists."""
+    name, pw = name.strip().lower(), sys.stdin.readline().rstrip("\n")
+    if not USER_RE.match(name):
+        sys.exit("Username: 2-32 characters, a-z 0-9 _ - only")
+    if len(pw) < 6:
+        sys.exit("Password must be at least 6 characters")
+    init(default_admin=False, make_dirs=False)  # folders are made by the service, which can write to the disk
+    con = sqlite3.connect(DB_PATH)
+    if con.execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+        con.execute("UPDATE users SET pw=?, is_admin=1 WHERE username=?", (generate_password_hash(pw), name))
+    else:
+        con.execute("INSERT INTO users(username,pw,is_admin,created) VALUES(?,?,1,?)",
+                    (name, generate_password_hash(pw), time.time()))
+    con.execute("INSERT INTO log(ts,username,action,detail,ip) VALUES(?,?,?,?,?)",
+                (time.time(), name, "admin account set", "by installer", "-"))
+    con.commit()
+    con.close()
+    print(f"Admin account '{name}' is ready")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["create-admin"] and len(sys.argv) == 3:
+        create_admin_cli(sys.argv[2])
+        sys.exit(0)
     init()
     threading.Thread(target=backup_scheduler, daemon=True).start()
     from waitress import serve
