@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.3.3 — 2026-12-02
+
+### Fixed
+- The generated first admin password (`admin-password.txt`) is deleted as soon as `admin` changes its password, so installs and updates stop printing an old password.
+- Running the installer on an existing install now also downloads the version labels, so the version shows as e.g. `v1.3.3` instead of `v1.3.1-2-g07b81b6`.
+
 ## v1.3.2 — 2026-12-02
 
 ### Fixed
