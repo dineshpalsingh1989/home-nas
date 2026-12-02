@@ -1,0 +1,1255 @@
+"""Home NAS: a small Google-Drive-style file server for the Raspberry Pi.
+
+Run:  python3 app.py   (serves on :8080, files on /mnt/nas)
+First start creates user "admin" and writes its password to admin-password.txt.
+"""
+import base64
+import hashlib
+import hmac
+import io
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+from urllib.parse import quote
+
+from flask import Flask, abort, g, jsonify, request, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+HERE = Path(__file__).resolve().parent
+DISK = Path(os.environ.get("NAS_DISK", "/mnt/nas"))
+HOMES = DISK / "NAS" / "users"
+SHARED = DISK / "NAS" / "shared"
+TRASH = DISK / ".nas-trash"
+DB_PATH = os.environ.get("NAS_DB", str(HERE / "nas.db"))
+HIDDEN = {"$RECYCLE.BIN", "System Volume Information"}
+BAD_CHARS = set('/\\:*?"<>|')
+USER_RE = re.compile(r"^[a-z0-9_-]{2,32}$")
+ONLINE_SECS = 300
+SESSION_SECS = 30 * 86400
+TRASH_DAYS = 30
+INLINE_OK = ("image/", "video/", "audio/", "application/pdf")
+
+app = Flask(__name__, static_folder=None)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pw TEXT NOT NULL,
+  is_admin INTEGER NOT NULL DEFAULT 0, created REAL, last_login REAL);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created REAL,
+  last_seen REAL, ip TEXT, ua TEXT);
+CREATE TABLE IF NOT EXISTS log(id INTEGER PRIMARY KEY, ts REAL, username TEXT, action TEXT, detail TEXT, ip TEXT);
+CREATE TABLE IF NOT EXISTS trash(id INTEGER PRIMARY KEY, user_id INTEGER, root TEXT, orig TEXT, stored TEXT,
+  name TEXT, is_dir INTEGER, size INTEGER, ts REAL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS shares(token TEXT PRIMARY KEY, user_id INTEGER, root TEXT, path TEXT, name TEXT,
+  is_dir INTEGER, created REAL, expires REAL, pw TEXT, downloads INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, started REAL, finished REAL, ok INTEGER, target TEXT,
+  detail TEXT, by TEXT);
+"""
+
+
+def init():
+    for d in (HOMES, SHARED, TRASH):
+        d.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.executescript(SCHEMA)
+    for col in ("totp TEXT", "totp_pending TEXT"):  # added after first release
+        try:
+            con.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        except sqlite3.OperationalError:
+            pass
+    con.execute("INSERT OR IGNORE INTO settings VALUES('secret',?)", (secrets.token_hex(32),))
+    if not con.execute("SELECT 1 FROM users").fetchone():
+        pw = secrets.token_urlsafe(9)
+        con.execute("INSERT INTO users(username,pw,is_admin,created) VALUES('admin',?,1,?)",
+                    (generate_password_hash(pw), time.time()))
+        (HOMES / "admin").mkdir(exist_ok=True)
+        f = HERE / "admin-password.txt"
+        f.write_text(pw + "\n")
+        os.chmod(f, 0o600)
+    con.commit()
+    con.close()
+
+
+# ---------- helpers ----------
+
+def db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH, timeout=15)
+        g.db.row_factory = sqlite3.Row
+    return g.db
+
+
+@app.teardown_appcontext
+def _close_db(_):
+    con = g.pop("db", None)
+    if con:
+        con.close()
+
+
+def ip():
+    return request.remote_addr or "?"
+
+
+def log(action, detail="", username=None):
+    db().execute("INSERT INTO log(ts,username,action,detail,ip) VALUES(?,?,?,?,?)",
+                 (time.time(), username or g.user["username"], action, detail, ip()))
+    db().commit()
+
+
+def body():
+    return request.get_json(force=True, silent=True) or {}
+
+
+def setting(key, default=""):
+    row = db().execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def clean_name(name):
+    name = (name or "").strip()
+    if not name or name.startswith(".") or len(name) > 255 or BAD_CHARS & set(name):
+        abort(400, "Invalid name (no / \\ : * ? \" < > | and must not start with a dot)")
+    return name
+
+
+MAIN_ROOTS = {"home": "My Files", "shared": "Shared", "disk": "Hard Disk"}
+_drives_cache = {"t": 0, "v": []}
+
+
+def usb_speed(dev):
+    """Link speed in Mbps of the USB device behind /dev/<dev> (480 = USB 2, 5000+ = USB 3)."""
+    for q in Path(f"/sys/block/{dev}").resolve().parents:
+        f = q / "speed"
+        if f.exists():
+            try:
+                return int(f.read_text().strip())
+            except (OSError, ValueError):
+                return None
+    return None
+
+
+def drives():
+    """USB drives and their partitions from lsblk, cached for 5 s."""
+    if time.time() - _drives_cache["t"] < 5:
+        return _drives_cache["v"]
+    try:
+        out = subprocess.run(["lsblk", "-J", "-b", "-o", "NAME,SIZE,FSTYPE,LABEL,UUID,MOUNTPOINT,TRAN,MODEL,VENDOR"],
+                             capture_output=True, text=True, timeout=5).stdout
+        devs = json.loads(out)["blockdevices"]
+    except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
+        devs = []
+    res = []
+    for d in devs:
+        if d.get("tran") != "usb":
+            continue
+        parts = []
+        for p in d.get("children") or [d]:  # a disk without a partition table is its own partition
+            mp = p.get("mountpoint")
+            main = mp == str(DISK)
+            part = {"name": p["name"], "label": p.get("label") or "", "fs": p.get("fstype") or "",
+                    "size": p.get("size") or 0, "mount": mp,
+                    "root": "disk" if main else ("usb-" + re.sub(r"[^A-Za-z0-9]", "", p.get("uuid") or p["name"])
+                                                 if mp else None)}
+            if mp:
+                try:
+                    du = shutil.disk_usage(mp)
+                    part.update(used=du.used, free=du.free, size=du.total)
+                except OSError:
+                    pass
+            parts.append(part)
+        res.append({"dev": d["name"], "model": " ".join(filter(None, [(d.get("vendor") or "").strip(),
+                                                                      (d.get("model") or "").strip()])) or d["name"],
+                    "size": d.get("size") or 0, "speed": usb_speed(d["name"]),
+                    "main": any(p["root"] == "disk" for p in parts), "parts": parts})
+    _drives_cache.update(t=time.time(), v=res)
+    return res
+
+
+def usb_roots():
+    """Extra USB partitions (not the main disk) that are mounted: {root_key: (path, display name)}."""
+    return {p["root"]: (Path(p["mount"]), p["label"] or d["model"])
+            for d in drives() for p in d["parts"] if p["root"] and p["root"] != "disk"}
+
+
+def roots(user):
+    r = {"home": HOMES / user["username"], "shared": SHARED}
+    if user["is_admin"]:
+        r["disk"] = DISK
+        r.update({k: v[0] for k, v in usb_roots().items()})
+    return r
+
+
+def root_names(user):
+    names = {k: MAIN_ROOTS[k] for k in roots(user) if k in MAIN_ROOTS}
+    if user["is_admin"]:
+        names.update({k: v[1] for k, v in usb_roots().items()})
+    return names
+
+
+def trash_dir(root):
+    """Trash lives on the same drive as the file, so delete is an instant rename."""
+    if root in MAIN_ROOTS:
+        return TRASH
+    u = usb_roots().get(root)
+    return u[0] / ".nas-trash" if u else None
+
+
+def resolve(root, rel, allow_root=True, user=None):
+    """Map (root, relative path) to a real path inside that root, or abort."""
+    base = roots(user or g.user).get(root)
+    if base is None:
+        abort(403, "No access to that location (is the drive still connected?)")
+    if root in ("home", "shared"):
+        base.mkdir(parents=True, exist_ok=True)
+    elif not base.is_dir():
+        abort(404, "Drive not available")
+    parts = [p for p in (rel or "").replace("\\", "/").split("/") if p not in ("", ".")]
+    if any(p == ".." or p.startswith(".") for p in parts):
+        abort(400, "Bad path")
+    if not parts and not allow_root:
+        abort(400, "Cannot change the top folder")
+    p = base.joinpath(*parts)
+    rb, rp = base.resolve(), p.resolve()
+    if rp != rb and rb not in rp.parents:
+        abort(400, "Bad path")
+    return p
+
+
+def entry(path, rel=None):
+    st = path.stat()
+    isdir = path.is_dir()
+    d = {"name": path.name, "dir": isdir, "size": 0 if isdir else st.st_size, "mtime": st.st_mtime}
+    if rel is not None:
+        d["path"] = rel
+    return d
+
+
+def tree_size(path):
+    total = 0
+    for dp, _, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(dp, f))
+            except OSError:
+                pass
+    return total
+
+
+def admin_only():
+    if not g.user["is_admin"]:
+        abort(403, "Admins only")
+
+
+def smb_sync(*args, pw=""):
+    """Mirror a web account into Samba (Windows network drive) in the background."""
+    if os.environ.get("NAS_SMB_SYNC") != "1":  # off in tests / dev
+        return
+
+    def work():
+        try:
+            subprocess.run(["sudo", "-n", "/usr/local/sbin/nas-smbuser", *args], input=pw + "\n",
+                           text=True, capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    threading.Thread(target=work, daemon=True).start()
+
+
+# ---------- login rate limit (in memory) ----------
+
+_fails, _fails_lock = {}, threading.Lock()
+
+
+def too_many_fails(addr):
+    now = time.time()
+    with _fails_lock:
+        recent = [t for t in _fails.get(addr, []) if now - t < 300]
+        _fails[addr] = recent
+        return len(recent) >= 8
+
+
+def note_fail(addr):
+    with _fails_lock:
+        _fails.setdefault(addr, []).append(time.time())
+
+
+# ---------- request guard ----------
+
+PUBLIC = {"/api/login", "/api/info"}
+
+
+@app.before_request
+def guard():
+    if not request.path.startswith("/api/"):
+        return
+    # CSRF: browsers can't add custom headers cross-site without CORS, which we never allow.
+    if request.method not in ("GET", "HEAD") and request.headers.get("X-NAS") != "1":
+        abort(403, "Missing X-NAS header")
+    if request.path in PUBLIC or request.path.startswith("/api/public/"):
+        return
+    tok = request.cookies.get("nas_session", "")
+    row = db().execute("SELECT s.last_seen AS seen, u.* FROM sessions s JOIN users u ON u.id=s.user_id "
+                       "WHERE s.token=?", (tok,)).fetchone() if tok else None
+    now = time.time()
+    if not row or now - row["seen"] > SESSION_SECS:
+        abort(401, "Please log in")
+    g.user, g.token = row, tok
+    if now - row["seen"] > 30:
+        db().execute("UPDATE sessions SET last_seen=?, ip=? WHERE token=?", (now, ip(), tok))
+        db().commit()
+
+
+@app.after_request
+def headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    # only our own script files may run; blocks injected <script> even if a bug lets HTML through
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "media-src 'self' blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'")
+    return resp
+
+
+@app.errorhandler(HTTPException)
+def http_error(e):
+    if request.path.startswith("/api/"):
+        return jsonify(error=e.description if e.code < 500 else "Server error"), e.code
+    return e
+
+
+@app.errorhandler(OSError)
+def os_error(e):
+    msg = "The disk is full" if e.errno == 28 else f"Disk error: {e.strerror}"
+    return jsonify(error=msg), 507 if e.errno == 28 else 500
+
+
+# ---------- pages ----------
+
+@app.get("/")
+def index():
+    return send_from_directory(HERE / "static", "index.html", max_age=0)
+
+
+@app.get("/static/<path:name>")
+def static_file(name):
+    return send_from_directory(HERE / "static", name, max_age=0)
+
+
+@app.get("/s/<tok>")
+def share_page(tok):
+    return send_from_directory(HERE / "static", "share.html", max_age=0)
+
+
+# ---------- 2-step verification (TOTP, works with Google/Microsoft Authenticator) ----------
+
+def totp_code(secret, t):
+    h = hmac.new(base64.b32decode(secret), struct.pack(">Q", int(t // 30)), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return f"{(struct.unpack('>I', h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000:06d}"
+
+
+def totp_ok(secret, code):
+    code = re.sub(r"\D", "", str(code or ""))
+    now = time.time()
+    return len(code) == 6 and any(hmac.compare_digest(totp_code(secret, now + d * 30), code) for d in (-1, 0, 1))
+
+
+def qr_svg(text):
+    try:
+        import qrcode
+        import qrcode.image.svg
+    except ImportError:
+        return ""
+    buf = io.BytesIO()
+    qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=2).save(buf)
+    return buf.getvalue().decode()
+
+
+@app.post("/api/2fa/setup")
+def tfa_setup():
+    secret = base64.b32encode(secrets.token_bytes(20)).decode()
+    db().execute("UPDATE users SET totp_pending=? WHERE id=?", (secret, g.user["id"]))
+    db().commit()
+    site = quote(setting("site_name", "Home NAS"))
+    uri = f"otpauth://totp/{site}:{quote(g.user['username'])}?secret={secret}&issuer={site}"
+    return jsonify(secret=secret, qr=qr_svg(uri))
+
+
+@app.post("/api/2fa/enable")
+def tfa_enable():
+    pending = db().execute("SELECT totp_pending FROM users WHERE id=?", (g.user["id"],)).fetchone()[0]
+    if not pending or not totp_ok(pending, body().get("code")):
+        abort(400, "That code doesn't match. Check the phone's clock is right and try the newest code.")
+    db().execute("UPDATE users SET totp=totp_pending, totp_pending=NULL WHERE id=?", (g.user["id"],))
+    log("2-step turned on")
+    return jsonify(ok=True)
+
+
+@app.post("/api/2fa/disable")
+def tfa_disable():
+    if not check_password_hash(g.user["pw"], body().get("password") or ""):
+        abort(400, "Password is wrong")
+    db().execute("UPDATE users SET totp=NULL WHERE id=?", (g.user["id"],))
+    log("2-step turned off")
+    return jsonify(ok=True)
+
+
+# ---------- auth ----------
+
+@app.get("/api/info")
+def api_info():
+    return jsonify(site_name=setting("site_name", "Home NAS"))
+
+
+@app.post("/api/login")
+def api_login():
+    addr = ip()
+    if too_many_fails(addr):
+        abort(429, "Too many attempts. Wait 5 minutes and try again.")
+    j = body()
+    name = (j.get("username") or "").strip().lower()
+    # per-account lockout stops slow guessing spread across many addresses
+    recent = db().execute("SELECT COUNT(*) FROM log WHERE username=? AND action='login failed' AND ts>?",
+                          (name, time.time() - 900)).fetchone()[0]
+    if recent >= 10:
+        abort(429, "This account is locked for 15 minutes after too many failed sign-ins.")
+    u = db().execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
+    if not u or not check_password_hash(u["pw"], j.get("password") or ""):
+        note_fail(addr)
+        log("login failed", "", username=name or "?")
+        abort(401, "Wrong username or password")
+    if u["totp"]:
+        if not j.get("code"):
+            return jsonify(error="Enter the 6-digit code from your authenticator app", need_code=True), 401
+        if not totp_ok(u["totp"], j["code"]):
+            note_fail(addr)
+            log("login failed", "wrong 2-step code", username=name)
+            return jsonify(error="Wrong code, try the newest one", need_code=True), 401
+    tok, now = secrets.token_urlsafe(32), time.time()
+    db().execute("INSERT INTO sessions VALUES(?,?,?,?,?,?)",
+                 (tok, u["id"], now, now, addr, request.user_agent.string[:200]))
+    db().execute("UPDATE users SET last_login=? WHERE id=?", (now, u["id"]))
+    log("login", "", username=u["username"])
+    smb_sync("set", u["username"], str(u["is_admin"]), pw=j.get("password"))  # only moment we have the plain password
+    resp = jsonify(ok=True)
+    resp.set_cookie("nas_session", tok, max_age=SESSION_SECS, httponly=True, samesite="Strict")
+    return resp
+
+
+@app.post("/api/logout")
+def api_logout():
+    db().execute("DELETE FROM sessions WHERE token=?", (g.token,))
+    log("logout")
+    resp = jsonify(ok=True)
+    resp.delete_cookie("nas_session")
+    return resp
+
+
+@app.get("/api/me")
+def api_me():
+    du = shutil.disk_usage(DISK)
+    names = root_names(g.user)
+    return jsonify(username=g.user["username"], is_admin=bool(g.user["is_admin"]), totp=bool(g.user["totp"]),
+                   roots=list(names), root_names=names, site_name=setting("site_name", "Home NAS"),
+                   disk={"total": du.total, "used": du.used, "free": du.free})
+
+
+@app.post("/api/password")
+def api_password():
+    j = body()
+    if not check_password_hash(g.user["pw"], j.get("old") or ""):
+        abort(400, "Current password is wrong")
+    new = j.get("new") or ""
+    if len(new) < 6:
+        abort(400, "New password must be at least 6 characters")
+    db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(new), g.user["id"]))
+    db().execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (g.user["id"], g.token))
+    log("password changed")
+    smb_sync("set", g.user["username"], str(g.user["is_admin"]), pw=new)
+    return jsonify(ok=True)
+
+
+@app.get("/api/speedtest")
+def speed_down():
+    """Stream random bytes so the browser can measure download speed from the NAS."""
+    mb = max(1, min(request.args.get("mb", 50, type=int), 500))
+    block = os.urandom(1 << 20)
+    return app.response_class((block for _ in range(mb)), mimetype="application/octet-stream",
+                              headers={"Cache-Control": "no-store", "Content-Length": str(mb << 20)})
+
+
+@app.put("/api/speedtest")
+def speed_up():
+    n = 0
+    while chunk := request.stream.read(1 << 20):
+        n += len(chunk)
+    return jsonify(bytes=n)
+
+
+# ---------- files ----------
+
+@app.get("/api/list")
+def api_list():
+    d = resolve(request.args.get("root"), request.args.get("path"))
+    if not d.is_dir():
+        abort(404, "Folder not found")
+    items = []
+    with os.scandir(d) as it:
+        for e in it:
+            if e.name.startswith(".") or e.name in HIDDEN:
+                continue
+            try:
+                items.append(entry(Path(e.path)))
+            except OSError:
+                pass
+    return jsonify(items=items)
+
+
+@app.get("/api/search")
+def api_search():
+    root, q = request.args.get("root"), (request.args.get("q") or "").strip().lower()
+    base = resolve(root, "")
+    if len(q) < 2:
+        abort(400, "Type at least 2 letters")
+    found = []
+    for dp, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
+        for n in dirs + files:
+            if q in n.lower() and not n.startswith("."):
+                p = Path(dp) / n
+                try:
+                    found.append(entry(p, p.relative_to(base).as_posix()))
+                except OSError:
+                    continue
+                if len(found) >= 300:
+                    return jsonify(items=found, truncated=True)
+    return jsonify(items=found, truncated=False)
+
+
+@app.get("/api/file")
+def api_file():
+    return serve_file(resolve(request.args.get("root"), request.args.get("path"), allow_root=False))
+
+
+class _ZipPipe:
+    """Write-only buffer so zipfile can stream a zip without a temp file."""
+    def __init__(self):
+        self.buf = bytearray()
+
+    def write(self, b):
+        self.buf += b
+        return len(b)
+
+    def flush(self):
+        pass
+
+    def take(self):
+        out = bytes(self.buf)
+        self.buf.clear()
+        return out
+
+
+def zip_response(folder):
+    def gen():
+        pipe = _ZipPipe()
+        with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            for dp, dirs, files in os.walk(folder):
+                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
+                for f in files:
+                    if f.startswith("."):
+                        continue
+                    full = Path(dp) / f
+                    try:
+                        info = zipfile.ZipInfo.from_file(full, full.relative_to(folder.parent).as_posix())
+                        with full.open("rb") as src, z.open(info, "w", force_zip64=True) as dst:
+                            while chunk := src.read(1 << 20):
+                                dst.write(chunk)
+                                yield pipe.take()
+                    except OSError:
+                        continue
+                    yield pipe.take()
+        yield pipe.take()
+    name = quote(folder.name + ".zip")
+    return app.response_class(gen(), mimetype="application/zip", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{name}", "Cache-Control": "no-store"})
+
+
+@app.get("/api/zip")
+def api_zip():
+    d = resolve(request.args.get("root"), request.args.get("path"))
+    if not d.is_dir():
+        abort(404, "Folder not found")
+    log("download zip", f"{request.args.get('root')}:{request.args.get('path') or '/'}")
+    return zip_response(d)
+
+
+def serve_file(p):
+    if not p.is_file():
+        abort(404, "File not found")
+    resp = send_file(p, as_attachment=True, download_name=p.name, conditional=True, max_age=0)
+    mime = resp.mimetype or ""
+    if request.args.get("dl") != "1":
+        if mime.startswith(INLINE_OK) and mime != "image/svg+xml":
+            resp.headers["Content-Disposition"] = "inline"
+        elif mime.startswith("text/") or mime in ("application/json", "application/javascript"):
+            # shown as plain text so uploaded HTML/JS can never run in the NAS page
+            resp.mimetype = "text/plain"
+            resp.headers["Content-Disposition"] = "inline"
+    return resp
+
+
+@app.put("/api/upload")
+def api_upload():
+    """Chunked upload: the browser sends a file in pieces with ?offset=&total=."""
+    a = request.args
+    dest = resolve(a.get("root"), a.get("path"), allow_root=False)
+    for part_name in dest.relative_to(roots(g.user)[a.get("root")]).parts:
+        clean_name(part_name)
+    try:
+        offset, total = int(a.get("offset", 0)), int(a.get("total", 0))
+    except ValueError:
+        abort(400, "Bad offset")
+    part = dest.with_name("." + dest.name + ".part")  # hidden until complete
+    if offset == 0:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        mode = "wb"
+    elif not part.exists() or part.stat().st_size != offset:
+        abort(409, "Upload got out of sync, please retry")
+    else:
+        mode = "ab"
+    with open(part, mode) as f:
+        while chunk := request.stream.read(1 << 20):
+            f.write(chunk)
+    size = part.stat().st_size
+    if size < total:
+        return jsonify(done=False, size=size)
+    if dest.is_dir():
+        part.unlink()
+        abort(409, "A folder with that name already exists")
+    os.replace(part, dest)
+    log("upload", f"{a.get('root')}:{a.get('path')}")
+    return jsonify(done=True, size=size)
+
+
+@app.post("/api/mkdir")
+def api_mkdir():
+    j = body()
+    d = resolve(j.get("root"), j.get("path")) / clean_name(j.get("name"))
+    if d.exists():
+        abort(409, "Something with that name already exists")
+    d.mkdir()
+    log("new folder", f"{j.get('root')}:{j.get('path') or ''}/{d.name}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/rename")
+def api_rename():
+    j = body()
+    src = resolve(j.get("root"), j.get("path"), allow_root=False)
+    if not src.exists():
+        abort(404, "Not found")
+    new = src.with_name(clean_name(j.get("name")))
+    if new.exists() and new.name.lower() != src.name.lower():
+        abort(409, "Something with that name already exists")
+    os.rename(src, new)
+    log("rename", f"{j.get('root')}:{j.get('path')} -> {new.name}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/move")
+def api_move():
+    j = body()
+    root = j.get("root")
+    dest_dir = resolve(root, j.get("dest"))
+    if not dest_dir.is_dir():
+        abort(404, "Destination folder not found")
+    for rel in j.get("paths") or []:
+        src = resolve(root, rel, allow_root=False)
+        target = dest_dir / src.name
+        if src == dest_dir or src in dest_dir.parents:
+            abort(400, "Cannot move a folder into itself")
+        if target.exists():
+            abort(409, f"'{src.name}' already exists there")
+        os.rename(src, target)
+        log("move", f"{root}:{rel} -> {j.get('dest') or '/'}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/delete")
+def api_delete():
+    """Delete = move to trash on the same disk (instant, restorable for 30 days)."""
+    j = body()
+    root = j.get("root")
+    for rel in j.get("paths") or []:
+        p = resolve(root, rel, allow_root=False)
+        if not p.exists():
+            continue
+        isdir = p.is_dir()
+        size = 0 if isdir else p.stat().st_size
+        stored = f"{int(time.time() * 1000)}_{secrets.token_hex(4)}"
+        td = trash_dir(root)
+        td.mkdir(exist_ok=True)
+        os.rename(p, td / stored)
+        db().execute("INSERT INTO trash(user_id,root,orig,stored,name,is_dir,size,ts) VALUES(?,?,?,?,?,?,?,?)",
+                     (g.user["id"], root, rel, stored, p.name, int(isdir), size, time.time()))
+        log("delete", f"{root}:{rel}")
+    return jsonify(ok=True)
+
+
+# ---------- share links ----------
+
+SHARE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+
+
+@app.post("/api/shares")
+def share_create():
+    j = body()
+    root, rel = j.get("root"), j.get("path")
+    p = resolve(root, rel, allow_root=False)
+    if not p.exists():
+        abort(404, "Not found")
+    days = j.get("days") or 0
+    if days not in (0, 1, 7, 30, 90):
+        abort(400, "Bad expiry")
+    pw = j.get("password") or ""
+    if pw and len(pw) < 4:
+        abort(400, "Link password must be at least 4 characters")
+    tok, now = secrets.token_urlsafe(16), time.time()
+    db().execute("INSERT INTO shares VALUES(?,?,?,?,?,?,?,?,?,0)",
+                 (tok, g.user["id"], root, rel, p.name, int(p.is_dir()), now, now + days * 86400 if days else None,
+                  generate_password_hash(pw) if pw else None))
+    log("share link created", f"{root}:{rel}" + (" (password)" if pw else ""))
+    return jsonify(token=tok)
+
+
+@app.get("/api/shares")
+def share_list():
+    sql = ("SELECT s.token,s.root,s.path,s.name,s.is_dir,s.created,s.expires,s.pw IS NOT NULL AS locked,"
+           "s.downloads,u.username FROM shares s JOIN users u ON u.id=s.user_id")
+    rows = (db().execute(sql + " ORDER BY s.created DESC") if g.user["is_admin"] else
+            db().execute(sql + " WHERE s.user_id=? ORDER BY s.created DESC", (g.user["id"],)))
+    now = time.time()
+    return jsonify(items=[{**dict(r), "expired": bool(r["expires"] and r["expires"] < now)} for r in rows])
+
+
+@app.delete("/api/shares/<tok>")
+def share_delete(tok):
+    s = db().execute("SELECT * FROM shares WHERE token=?", (tok,)).fetchone()
+    if not s or (s["user_id"] != g.user["id"] and not g.user["is_admin"]):
+        abort(404, "Link not found")
+    db().execute("DELETE FROM shares WHERE token=?", (tok,))
+    log("share link removed", s["name"])
+    return jsonify(ok=True)
+
+
+def public_share(tok):
+    s = db().execute("SELECT s.*, u.username, u.is_admin FROM shares s JOIN users u ON u.id=s.user_id "
+                     "WHERE s.token=?", (tok,)).fetchone() if SHARE_RE.match(tok) else None
+    if not s or (s["expires"] and s["expires"] < time.time()):
+        abort(404, "This link has expired or was removed")
+    return s
+
+
+def share_cookie(tok):
+    return "sh_" + tok[:10], hmac.new(setting("secret").encode(), tok.encode(), hashlib.sha256).hexdigest()
+
+
+def share_unlocked(s):
+    name, val = share_cookie(s["token"])
+    return not s["pw"] or hmac.compare_digest(request.cookies.get(name, ""), val)
+
+
+def share_target(s, sub=""):
+    """Path inside a share. The creator's access is re-checked, so a removed user's links stop working."""
+    if not share_unlocked(s):
+        abort(403, "This link needs a password")
+    owner = {"username": s["username"], "is_admin": s["is_admin"]}
+    base = resolve(s["root"], s["path"], allow_root=False, user=owner)
+    if not sub:
+        return base
+    if not s["is_dir"]:
+        abort(400, "Bad path")
+    p = resolve(s["root"], f"{s['path']}/{sub}", allow_root=False, user=owner)
+    if p != base and base not in p.parents:
+        abort(400, "Bad path")
+    return p
+
+
+def share_log(s, what):
+    db().execute("UPDATE shares SET downloads=downloads+1 WHERE token=?", (s["token"],))
+    log("link download", what, username=f"link by {s['username']}")
+
+
+@app.get("/api/public/<tok>")
+def public_info(tok):
+    s = public_share(tok)
+    out = {"name": s["name"], "is_dir": bool(s["is_dir"]), "owner": s["username"], "expires": s["expires"],
+           "site_name": setting("site_name", "Home NAS"), "locked": not share_unlocked(s)}
+    if not out["locked"]:
+        p = share_target(s, request.args.get("path", ""))
+        if p.is_dir():
+            out["items"] = [entry(Path(e.path)) for e in os.scandir(p)
+                            if not e.name.startswith(".") and e.name not in HIDDEN]
+        else:
+            out["size"] = p.stat().st_size
+    return jsonify(out)
+
+
+@app.post("/api/public/<tok>/unlock")
+def public_unlock(tok):
+    s, addr = public_share(tok), ip()
+    if too_many_fails(addr):
+        abort(429, "Too many attempts. Wait 5 minutes.")
+    if not s["pw"] or not check_password_hash(s["pw"], body().get("password") or ""):
+        note_fail(addr)
+        abort(401, "Wrong password")
+    name, val = share_cookie(tok)
+    resp = jsonify(ok=True)
+    resp.set_cookie(name, val, max_age=86400, httponly=True, samesite="Lax", path="/")
+    return resp
+
+
+@app.get("/api/public/<tok>/file")
+def public_file(tok):
+    s = public_share(tok)
+    p = share_target(s, request.args.get("path", ""))
+    if "Range" not in request.headers or request.headers["Range"].startswith("bytes=0-"):
+        share_log(s, p.name)
+    return serve_file(p)
+
+
+@app.get("/api/public/<tok>/zip")
+def public_zip(tok):
+    s = public_share(tok)
+    p = share_target(s, request.args.get("path", ""))
+    if not p.is_dir():
+        abort(404, "Folder not found")
+    share_log(s, p.name + ".zip")
+    return zip_response(p)
+
+
+# ---------- trash ----------
+
+def purge(row):
+    td = trash_dir(row["root"])
+    # shortcut: if that USB drive is unplugged its trash file stays on it; fine for a home NAS
+    p = td / row["stored"] if td else None
+    if p and p.is_dir():
+        shutil.rmtree(p, ignore_errors=True)
+    elif p and p.exists():
+        p.unlink()
+    db().execute("DELETE FROM trash WHERE id=?", (row["id"],))
+
+
+@app.get("/api/trash")
+def api_trash():
+    for row in db().execute("SELECT * FROM trash WHERE ts<?", (time.time() - TRASH_DAYS * 86400,)).fetchall():
+        purge(row)
+    db().commit()
+    rows = db().execute("SELECT id,root,orig,name,is_dir,size,ts FROM trash WHERE user_id=? ORDER BY ts DESC",
+                        (g.user["id"],)).fetchall()
+    return jsonify(items=[dict(r) for r in rows], keep_days=TRASH_DAYS)
+
+
+def my_trash(ids):
+    marks = ",".join("?" * len(ids)) or "NULL"
+    return db().execute(f"SELECT * FROM trash WHERE user_id=? AND id IN ({marks})",
+                        (g.user["id"], *ids)).fetchall()
+
+
+@app.post("/api/trash/restore")
+def api_trash_restore():
+    for row in my_trash(body().get("ids") or []):
+        td = trash_dir(row["root"])
+        if not td:
+            abort(404, "That USB drive is not connected")
+        target = resolve(row["root"], row["orig"], allow_root=False)
+        if target.exists():
+            target = target.with_name(f"{target.stem} (restored){target.suffix}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(td / row["stored"], target)
+        db().execute("DELETE FROM trash WHERE id=?", (row["id"],))
+        log("restore", f"{row['root']}:{row['orig']}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/trash/purge")
+def api_trash_purge():
+    j = body()
+    rows = (db().execute("SELECT * FROM trash WHERE user_id=?", (g.user["id"],)).fetchall()
+            if j.get("all") else my_trash(j.get("ids") or []))
+    for row in rows:
+        purge(row)
+    db().commit()
+    log("empty trash" if j.get("all") else "delete forever", f"{len(rows)} item(s)")
+    return jsonify(ok=True)
+
+
+# ---------- admin ----------
+
+@app.get("/api/admin/users")
+def admin_users():
+    admin_only()
+    now = time.time()
+    out = []
+    for u in db().execute("SELECT id,username,is_admin,created,last_login,totp IS NOT NULL AS tfa "
+                          "FROM users ORDER BY username"):
+        seen = db().execute("SELECT MAX(last_seen) AS s, COUNT(*) AS n FROM sessions WHERE user_id=?",
+                            (u["id"],)).fetchone()
+        # shortcut: walks each home folder per request; cache it if homes get huge
+        out.append({**dict(u), "last_seen": seen["s"], "online": bool(seen["s"] and now - seen["s"] < ONLINE_SECS),
+                    "sessions": seen["n"], "usage": tree_size(HOMES / u["username"])})
+    failed = db().execute("SELECT COUNT(*) FROM log WHERE action='login failed' AND ts>?", (now - 86400,)).fetchone()[0]
+    return jsonify(users=out, failed_24h=failed)
+
+
+@app.post("/api/admin/users")
+def admin_create_user():
+    admin_only()
+    j = body()
+    name, pw = (j.get("username") or "").strip().lower(), j.get("password") or ""
+    if not USER_RE.match(name):
+        abort(400, "Username: 2-32 characters, a-z 0-9 _ - only")
+    if len(pw) < 6:
+        abort(400, "Password must be at least 6 characters")
+    if db().execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+        abort(409, "That username is taken")
+    db().execute("INSERT INTO users(username,pw,is_admin,created) VALUES(?,?,?,?)",
+                 (name, generate_password_hash(pw), int(bool(j.get("is_admin"))), time.time()))
+    (HOMES / name).mkdir(parents=True, exist_ok=True)
+    log("user created", name)
+    smb_sync("set", name, str(int(bool(j.get("is_admin")))), pw=pw)
+    return jsonify(ok=True)
+
+
+def target_user(uid):
+    u = db().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    if not u:
+        abort(404, "User not found")
+    return u
+
+
+def admin_count():
+    return db().execute("SELECT COUNT(*) FROM users WHERE is_admin=1").fetchone()[0]
+
+
+@app.post("/api/admin/users/<int:uid>")
+def admin_update_user(uid):
+    admin_only()
+    u, j = target_user(uid), body()
+    if "password" in j:
+        if len(j["password"] or "") < 6:
+            abort(400, "Password must be at least 6 characters")
+        db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(j["password"]), uid))
+        db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        log("password reset", u["username"])
+        smb_sync("set", u["username"], str(u["is_admin"]), pw=j["password"])
+    if j.get("reset_2fa"):
+        db().execute("UPDATE users SET totp=NULL, totp_pending=NULL WHERE id=?", (uid,))
+        log("2-step reset", u["username"])
+    if "is_admin" in j:
+        make = int(bool(j["is_admin"]))
+        if not make and u["is_admin"] and admin_count() <= 1:
+            abort(400, "There must be at least one admin")
+        db().execute("UPDATE users SET is_admin=? WHERE id=?", (make, uid))
+        log("made admin" if make else "removed admin", u["username"])
+        smb_sync("role", u["username"], str(make))
+    db().commit()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/admin/users/<int:uid>")
+def admin_delete_user(uid):
+    admin_only()
+    u = target_user(uid)
+    if uid == g.user["id"]:
+        abort(400, "You cannot delete yourself")
+    db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+    db().execute("DELETE FROM users WHERE id=?", (uid,))
+    log("user deleted", f"{u['username']} (files kept in NAS/users/{u['username']})")
+    smb_sync("del", u["username"])
+    return jsonify(ok=True)
+
+
+_smart = {}
+
+
+def smart(dev):
+    """Disk health from SMART (cached 5 min). None if the USB enclosure doesn't pass it through."""
+    hit = _smart.get(dev)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    info = None
+    for extra in ([], ["-d", "sat"]):
+        try:
+            out = subprocess.run(["sudo", "-n", "smartctl", "-j", "-H", "-A", *extra, f"/dev/{dev}"],
+                                 capture_output=True, text=True, timeout=20).stdout
+            j = json.loads(out)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            continue
+        if "smart_status" in j:
+            info = {"ok": j["smart_status"].get("passed"), "temp": (j.get("temperature") or {}).get("current"),
+                    "hours": (j.get("power_on_time") or {}).get("hours")}
+            break
+    _smart[dev] = (time.time(), info)
+    return info
+
+
+def read(path, default=""):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+@app.get("/api/admin/system")
+def admin_system():
+    admin_only()
+    mem = {}
+    for line in read("/proc/meminfo").splitlines():
+        k, _, v = line.partition(":")
+        mem[k] = int(v.split()[0]) * 1024 if v.split() else 0
+
+    def active(svc):
+        try:
+            return subprocess.run(["systemctl", "is-active", svc], capture_output=True, text=True,
+                                  timeout=5).stdout.strip() == "active"
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    try:
+        ips = [a for a in subprocess.run(["hostname", "-I"], capture_output=True, text=True,
+                                         timeout=5).stdout.split() if ":" not in a]
+    except (OSError, subprocess.TimeoutExpired):
+        ips = []
+    return jsonify(
+        hostname=socket.gethostname(), ips=ips,
+        temp=int(read("/sys/class/thermal/thermal_zone0/temp", "0") or 0) / 1000,
+        load=os.getloadavg()[0], cpus=os.cpu_count(),
+        mem_total=mem.get("MemTotal", 0), mem_avail=mem.get("MemAvailable", 0),
+        uptime=float((read("/proc/uptime", "0").split() or ["0"])[0]),
+        services={"smb": active("smbd"), "dlna": active("minidlna")},
+        drives=[{**d, "health": smart(d["dev"])} for d in drives()])
+
+
+@app.post("/api/admin/eject")
+def admin_eject():
+    admin_only()
+    name = body().get("dev")
+    d = next((d for d in drives() if d["dev"] == name), None)
+    if not d:
+        abort(404, "Drive not found")
+    if d["main"]:
+        abort(400, "This is the main NAS disk. Shut the Pi down before unplugging it.")
+    for p in d["parts"]:
+        if p["mount"]:
+            r = subprocess.run(["sudo", "-n", "umount", f"/dev/{p['name']}"], capture_output=True, timeout=60)
+            if r.returncode:
+                abort(409, f"Could not eject {p['label'] or p['name']}: a file on it may still be open")
+    subprocess.run(["sudo", "-n", "udisksctl", "power-off", "-b", f"/dev/{name}"], capture_output=True, timeout=30)
+    _drives_cache["t"] = 0
+    log("eject drive", d["model"])
+    return jsonify(ok=True)
+
+
+@app.get("/api/admin/sessions")
+def admin_sessions():
+    admin_only()
+    now = time.time()
+    rows = db().execute("SELECT s.token,s.created,s.last_seen,s.ip,s.ua,u.username FROM sessions s "
+                        "JOIN users u ON u.id=s.user_id ORDER BY s.last_seen DESC").fetchall()
+    return jsonify(sessions=[{**{k: r[k] for k in ("created", "last_seen", "ip", "ua", "username")},
+                              "id": r["token"][:12], "online": now - r["last_seen"] < ONLINE_SECS,
+                              "current": r["token"] == g.token} for r in rows])
+
+
+@app.delete("/api/admin/sessions/<sid>")
+def admin_kick(sid):
+    admin_only()
+    rows = db().execute("SELECT s.token,u.username FROM sessions s JOIN users u ON u.id=s.user_id").fetchall()
+    for r in rows:
+        if r["token"][:12] == sid:
+            db().execute("DELETE FROM sessions WHERE token=?", (r["token"],))
+            log("signed out user", r["username"])
+            return jsonify(ok=True)
+    abort(404, "Session not found")
+
+
+@app.get("/api/admin/log")
+def admin_log():
+    admin_only()
+    user = request.args.get("user")
+    sql, args = "SELECT ts,username,action,detail,ip FROM log", []
+    if user:
+        sql, args = sql + " WHERE username=?", [user]
+    rows = db().execute(sql + " ORDER BY id DESC LIMIT 500", args).fetchall()
+    return jsonify(items=[dict(r) for r in rows])
+
+
+@app.post("/api/admin/settings")
+def admin_settings():
+    admin_only()
+    name = (body().get("site_name") or "").strip()[:40]
+    if not name:
+        abort(400, "Name cannot be empty")
+    db().execute("INSERT OR REPLACE INTO settings VALUES('site_name',?)", (name,))
+    log("settings changed", f"site name = {name}")
+    return jsonify(ok=True)
+
+
+# ---------- backup to a second USB drive ----------
+
+BK = {"running": False, "pct": 0, "speed": "", "started": 0, "by": ""}
+_bk_lock = threading.Lock()
+BK_EXCLUDES = [".nas-tmp/", ".nas-trash/", ".nas-smb-recycle/", ".*.part", "$RECYCLE.BIN/",
+               "System Volume Information/"]
+
+
+def run_backup(src, dest_root, progress=lambda pct, speed: None):
+    """Mirror src into <dest_root>/NAS-Backup. Changed or deleted files are moved to
+    NAS-Backup-old-versions/<date> instead of being lost. Returns (ok, detail)."""
+    dest_root = Path(dest_root)
+    if dest_root.resolve() == Path(src).resolve() or Path(src).resolve() in dest_root.resolve().parents:
+        return False, "Backup drive cannot be the same as the source"
+    dest = dest_root / "NAS-Backup"
+    dest.mkdir(parents=True, exist_ok=True)
+    a = b = None
+    try:  # user accounts and settings too
+        a, b = sqlite3.connect(DB_PATH), sqlite3.connect(dest_root / "NAS-Backup-accounts.db")
+        a.backup(b)
+    except sqlite3.Error:
+        pass
+    finally:
+        for c in (a, b):
+            if c:
+                c.close()
+    versions = dest_root / "NAS-Backup-old-versions" / time.strftime("%Y-%m-%d_%H%M")
+    cmd = ["rsync", "-rt", "--modify-window=2", "--delete", "--backup", f"--backup-dir={versions}",
+           "--info=progress2", "--no-inc-recursive", *[f"--exclude={e}" for e in BK_EXCLUDES],
+           f"{src}/", f"{dest}/"]
+    with tempfile.TemporaryFile("w+") as err:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err, text=True)
+        for line in proc.stdout:  # text mode turns rsync's \r progress updates into lines
+            m = re.search(r"(\d+)%\s+(\S+/s)", line)
+            if m:
+                progress(int(m[1]), m[2])
+        rc = proc.wait()
+        err.seek(0)
+        tail = err.read()[-400:].strip()
+    if rc == 0:
+        return True, "Completed"
+    if rc == 24:
+        return True, "Completed (some files changed while copying)"
+    if rc == 23:
+        return False, "Some files could not be copied: " + tail
+    return False, f"rsync error {rc}: {tail}"
+
+
+def backup_target():
+    key = setting("backup_target")
+    hit = usb_roots().get(key) if key else None
+    return hit[0] if hit else None
+
+
+def _backup_job(by):
+    with app.app_context():
+        started, ok, detail = time.time(), False, ""
+        try:
+            dst = backup_target()
+            if not dst:
+                raise RuntimeError("The backup drive is not connected")
+            src = DISK if setting("backup_what", "all") == "all" else DISK / "NAS"
+            ok, detail = run_backup(src, dst, lambda pct, spd: BK.update(pct=pct, speed=spd))
+        except Exception as e:  # report every failure in the UI rather than losing it
+            detail = str(e)
+        db().execute("INSERT INTO backups(started,finished,ok,target,detail,by) VALUES(?,?,?,?,?,?)",
+                     (started, time.time(), int(ok), setting("backup_target"), detail[:500], by))
+        db().execute("INSERT INTO log(ts,username,action,detail,ip) VALUES(?,?,?,?,?)",
+                     (time.time(), by, "backup ok" if ok else "backup FAILED", detail[:200], "-"))
+        db().commit()
+        BK.update(running=False)
+
+
+def start_backup(by):
+    with _bk_lock:
+        if BK["running"]:
+            return False
+        BK.update(running=True, pct=0, speed="", started=time.time(), by=by)
+    threading.Thread(target=_backup_job, args=(by,), daemon=True).start()
+    return True
+
+
+def backup_scheduler():
+    while True:
+        time.sleep(60)
+        try:
+            with app.app_context():
+                sched = setting("backup_schedule", "off")
+                if sched == "off" or BK["running"] or time.localtime().tm_hour != int(setting("backup_hour", "2")):
+                    continue
+                last = db().execute("SELECT MAX(started) FROM backups WHERE by='schedule'").fetchone()[0] or 0
+                if time.time() - last > (86400 if sched == "daily" else 7 * 86400) - 3600:
+                    start_backup("schedule")
+        except Exception:  # the scheduler must never die
+            pass
+
+
+@app.get("/api/admin/backup")
+def admin_backup():
+    admin_only()
+    targets = [{"root": k, "label": v[1], "free": shutil.disk_usage(v[0]).free, "size": shutil.disk_usage(v[0]).total}
+               for k, v in usb_roots().items()]
+    hist = db().execute("SELECT started,finished,ok,detail,by FROM backups ORDER BY id DESC LIMIT 10").fetchall()
+    return jsonify(target=setting("backup_target"), schedule=setting("backup_schedule", "off"),
+                   hour=int(setting("backup_hour", "2")), what=setting("backup_what", "all"),
+                   connected=bool(backup_target()), targets=targets, source_used=shutil.disk_usage(DISK).used,
+                   state=BK, history=[dict(h) for h in hist])
+
+
+@app.post("/api/admin/backup")
+def admin_backup_save():
+    admin_only()
+    j = body()
+    if j.get("target") and j["target"] not in usb_roots():
+        abort(400, "That drive is not connected")
+    if j.get("schedule") not in ("off", "daily", "weekly") or j.get("what") not in ("all", "nas"):
+        abort(400, "Bad schedule")
+    hour = int(j.get("hour", 2))
+    if not 0 <= hour <= 23:
+        abort(400, "Bad hour")
+    for k, v in (("backup_target", j.get("target") or ""), ("backup_schedule", j["schedule"]),
+                 ("backup_hour", str(hour)), ("backup_what", j["what"])):
+        db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+    log("backup settings", f"{j['schedule']} at {hour}:00 -> {j.get('target') or 'no drive'}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/backup/run")
+def admin_backup_run():
+    admin_only()
+    if not backup_target():
+        abort(400, "Choose a connected backup drive first")
+    if not start_backup(g.user["username"]):
+        abort(409, "A backup is already running")
+    return jsonify(ok=True)
+
+
+if __name__ == "__main__":
+    init()
+    threading.Thread(target=backup_scheduler, daemon=True).start()
+    from waitress import serve
+    serve(app, host="0.0.0.0", port=int(os.environ.get("NAS_PORT", "8080")), threads=16,
+          max_request_body_size=64 << 20)

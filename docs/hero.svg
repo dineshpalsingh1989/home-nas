@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Cartoon: a smiling Raspberry Pi holding a cable to a smiling hard disk, with a laptop, phone and TV sending files to it, and a backup disk">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#e8f0ff"/><stop offset="1" stop-color="#fdf0fb"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#16a34a"/>
+    </marker>
+    <g id="doc"><path d="M0 0h16l6 6v22H0z" stroke="#fff" stroke-width="1.5"/><path d="M16 0v6h6" fill="#fff" opacity=".5"/></g>
+    <path id="spark" d="M0-9 L2.5-2.5 L9 0 L2.5 2.5 L0 9 L-2.5 2.5 L-9 0 L-2.5-2.5z" fill="#fbbf24"/>
+  </defs>
+
+  <rect width="960" height="440" rx="28" fill="url(#sky)"/>
+
+  <!-- clouds -->
+  <g fill="#fff" opacity=".9">
+    <ellipse cx="70" cy="52" rx="34" ry="16"/><ellipse cx="98" cy="42" rx="26" ry="18"/><ellipse cx="122" cy="54" rx="26" ry="13"/>
+    <ellipse cx="330" cy="58" rx="30" ry="13"/><ellipse cx="352" cy="48" rx="22" ry="15"/><ellipse cx="374" cy="58" rx="22" ry="11"/>
+  </g>
+
+  <!-- wifi links -->
+  <g fill="none" stroke="#60a5fa" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 12">
+    <path d="M255 250 C300 228 335 226 378 238"/>
+    <path d="M185 130 C260 120 330 140 392 178"/>
+    <path d="M768 128 C700 128 640 150 578 182"/>
+  </g>
+
+  <!-- flying files -->
+  <g transform="translate(292 186) rotate(-12)"><use href="#doc" fill="#ef4444"/><text x="11" y="21" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">PDF</text></g>
+  <g transform="translate(300 118) rotate(10)"><use href="#doc" fill="#2563eb"/><text x="11" y="21" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">DOC</text></g>
+  <g transform="translate(676 116) rotate(-8)"><use href="#doc" fill="#8b5cf6"/><text x="11" y="21" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">MP4</text></g>
+  <g transform="translate(232 70) rotate(6)"><use href="#doc" fill="#e0567a"/><text x="11" y="21" font-size="7" font-weight="700" fill="#fff" text-anchor="middle">IMG</text></g>
+
+  <!-- phone -->
+  <g transform="translate(130 85)">
+    <rect width="54" height="96" rx="11" fill="#1f2937"/>
+    <rect x="5" y="10" width="44" height="74" rx="4" fill="#fce7f3"/>
+    <circle cx="36" cy="28" r="6" fill="#fbbf24"/>
+    <path d="M8 76 L22 50 L32 64 L38 56 L47 76z" fill="#e0567a"/>
+  </g>
+
+  <!-- laptop -->
+  <g transform="translate(90 205)">
+    <rect width="160" height="100" rx="9" fill="#1f2937"/>
+    <rect x="9" y="9" width="142" height="80" rx="3" fill="#dbeafe"/>
+    <path d="M52 34h20l6 6h30v32H52z" fill="#f5b400"/><path d="M52 46h56v26H52z" fill="#ffc933"/>
+    <path d="M-16 100 H176 L192 118 H-32z" fill="#9ca3af"/>
+  </g>
+
+  <!-- TV -->
+  <g transform="translate(770 62)">
+    <rect width="156" height="100" rx="9" fill="#1f2937"/>
+    <rect x="8" y="8" width="140" height="80" rx="3" fill="#ede9fe"/>
+    <path d="M66 30 L96 48 L66 66z" fill="#8b5cf6"/>
+    <path d="M60 100 L50 120 M96 100 L106 120" stroke="#1f2937" stroke-width="6" stroke-linecap="round"/>
+  </g>
+
+  <!-- speech bubble -->
+  <g transform="translate(470 36)">
+    <rect width="236" height="50" rx="25" fill="#fff" stroke="#cbd5e1" stroke-width="2"/>
+    <path d="M40 48 L30 74 L64 49" fill="#fff" stroke="#cbd5e1" stroke-width="2" stroke-linejoin="round"/>
+    <rect x="36" y="44" width="30" height="6" fill="#fff"/>
+    <text x="118" y="32" font-size="18" font-weight="700" fill="#1b2230" text-anchor="middle">Your files, safe at home!</text>
+  </g>
+
+  <!-- shadows -->
+  <ellipse cx="480" cy="338" rx="118" ry="10" fill="#000" opacity=".08"/>
+  <ellipse cx="670" cy="372" rx="70" ry="8" fill="#000" opacity=".08"/>
+
+  <!-- Raspberry Pi buddy -->
+  <g>
+    <!-- raspberry hat -->
+    <path d="M462 142 C470 128 478 128 480 140 C484 126 494 126 500 142 C490 136 470 136 462 142z" fill="#22a35a"/>
+    <g fill="#d6264f" stroke="#a5163a" stroke-width="1.5">
+      <circle cx="470" cy="152" r="9"/><circle cx="490" cy="152" r="9"/><circle cx="480" cy="146" r="9"/>
+      <circle cx="465" cy="164" r="9"/><circle cx="480" cy="162" r="9"/><circle cx="495" cy="164" r="9"/>
+    </g>
+    <!-- arms -->
+    <path d="M384 250 C362 246 350 232 344 214" fill="none" stroke="#2f8f55" stroke-width="9" stroke-linecap="round"/>
+    <circle cx="342" cy="208" r="10" fill="#3aa864" stroke="#23784a" stroke-width="3"/>
+    <!-- body -->
+    <rect x="380" y="170" width="200" height="152" rx="24" fill="#3aa864" stroke="#23784a" stroke-width="4"/>
+    <g fill="#e8b93c">
+      <rect x="402" y="180" width="8" height="10" rx="1"/><rect x="417" y="180" width="8" height="10" rx="1"/><rect x="432" y="180" width="8" height="10" rx="1"/>
+      <rect x="447" y="180" width="8" height="10" rx="1"/><rect x="462" y="180" width="8" height="10" rx="1"/><rect x="477" y="180" width="8" height="10" rx="1"/>
+      <rect x="492" y="180" width="8" height="10" rx="1"/><rect x="507" y="180" width="8" height="10" rx="1"/><rect x="522" y="180" width="8" height="10" rx="1"/>
+      <rect x="537" y="180" width="8" height="10" rx="1"/>
+    </g>
+    <!-- ports -->
+    <rect x="570" y="204" width="22" height="24" rx="3" fill="#c9d1dc" stroke="#8a94a6" stroke-width="2"/><rect x="575" y="211" width="12" height="10" fill="#3b82f6"/>
+    <rect x="570" y="236" width="22" height="24" rx="3" fill="#c9d1dc" stroke="#8a94a6" stroke-width="2"/><rect x="575" y="243" width="12" height="10" fill="#3b82f6"/>
+    <!-- face -->
+    <circle cx="447" cy="234" r="15" fill="#fff" stroke="#23784a" stroke-width="2"/><circle cx="450" cy="237" r="7.5" fill="#1b2230"/><circle cx="453" cy="233" r="2.6" fill="#fff"/>
+    <circle cx="513" cy="234" r="15" fill="#fff" stroke="#23784a" stroke-width="2"/><circle cx="516" cy="237" r="7.5" fill="#1b2230"/><circle cx="519" cy="233" r="2.6" fill="#fff"/>
+    <ellipse cx="426" cy="262" rx="11" ry="6" fill="#ff8fab" opacity=".75"/><ellipse cx="534" cy="262" rx="11" ry="6" fill="#ff8fab" opacity=".75"/>
+    <path d="M462 258 Q480 280 498 258" fill="#b91c4b" stroke="#1b2230" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- chip belly -->
+    <rect x="452" y="288" width="56" height="24" rx="4" fill="#2b2f3a"/>
+    <text x="480" y="305" font-size="13" font-weight="700" fill="#e5e7eb" text-anchor="middle">Pi 5</text>
+    <!-- feet -->
+    <ellipse cx="440" cy="326" rx="18" ry="7" fill="#23784a"/><ellipse cx="520" cy="326" rx="18" ry="7" fill="#23784a"/>
+  </g>
+
+  <!-- shield badge -->
+  <g transform="translate(346 140)">
+    <path d="M0 -20 L18 -13 V2 C18 14 10 21 0 25 C-10 21 -18 14 -18 2 V-13z" fill="#2563eb" stroke="#fff" stroke-width="2.5"/>
+    <path d="M-7 2 L-2 8 L8 -4" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- USB 3 cable -->
+  <path d="M592 216 C628 206 640 196 660 214" fill="none" stroke="#3b82f6" stroke-width="6" stroke-linecap="round"/>
+
+  <!-- hard disk buddy -->
+  <g>
+    <rect x="612" y="212" width="118" height="152" rx="20" fill="#39404f" stroke="#222833" stroke-width="4"/>
+    <circle cx="710" cy="232" r="10" fill="#22d3ee" opacity=".3"/><circle cx="710" cy="232" r="5" fill="#22d3ee"/>
+    <circle cx="652" cy="270" r="10" fill="#fff"/><circle cx="654" cy="272" r="5" fill="#1b2230"/><circle cx="656" cy="269" r="1.8" fill="#fff"/>
+    <circle cx="690" cy="270" r="10" fill="#fff"/><circle cx="692" cy="272" r="5" fill="#1b2230"/><circle cx="694" cy="269" r="1.8" fill="#fff"/>
+    <path d="M657 292 Q671 306 685 292" fill="none" stroke="#fff" stroke-width="3.5" stroke-linecap="round"/>
+    <text x="671" y="342" font-size="17" font-weight="800" fill="#cbd5e1" text-anchor="middle">1 TB</text>
+  </g>
+
+  <!-- backup arrow + backup disk -->
+  <path d="M734 300 C770 300 780 318 800 326" fill="none" stroke="#16a34a" stroke-width="4" stroke-dasharray="8 7" stroke-linecap="round" marker-end="url(#arrow)"/>
+  <g>
+    <rect x="808" y="276" width="86" height="108" rx="16" fill="#64748b" stroke="#475569" stroke-width="3"/>
+    <circle cx="836" cy="314" r="6" fill="#fff"/><circle cx="837" cy="315" r="3" fill="#1b2230"/>
+    <circle cx="866" cy="314" r="6" fill="#fff"/><circle cx="867" cy="315" r="3" fill="#1b2230"/>
+    <path d="M840 330 Q851 338 862 330" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+    <text x="851" y="368" font-size="13" font-weight="700" fill="#e2e8f0" text-anchor="middle">Backup</text>
+  </g>
+
+  <!-- sparkles -->
+  <use href="#spark" transform="translate(600 120)"/>
+  <use href="#spark" transform="translate(268 330) scale(.8)"/>
+  <use href="#spark" transform="translate(760 220) scale(.7)"/>
+  <use href="#spark" transform="translate(410 110) scale(.6)"/>
+
+  <text x="480" y="414" font-size="15" fill="#64748b" text-anchor="middle">Raspberry Pi + USB disk = your own private cloud</text>
+</svg>

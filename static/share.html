@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Shared file</title>
+<style>
+:root{--bg:#f5f7fb;--panel:#fff;--text:#1b2230;--muted:#667085;--line:#e6e9f0;--hover:#f1f4f9;--accent:#2563eb;--accent-soft:#e8efff;--danger:#d92d20}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1117;--panel:#161b24;--text:#e7eaf0;--muted:#97a1b3;--line:#262d3a;--hover:#1c2330;--accent:#5b8cff;--accent-soft:#1a2645;--danger:#ff6b5e}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.top{display:flex;align-items:center;gap:10px;padding:14px 20px;font-weight:650;font-size:16px}
+.logo{width:30px;height:30px;border-radius:8px;background:var(--accent);display:grid;place-items:center;color:#fff}
+.card{max-width:860px;margin:10px auto 40px;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:24px;margin-left:16px;margin-right:16px}
+@media (min-width:900px){.card{margin-left:auto;margin-right:auto}}
+h2{margin:0 0 4px;font-size:20px;word-break:break-word}
+.muted{color:var(--muted)}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);color:var(--text);padding:8px 14px;border-radius:9px;cursor:pointer;text-decoration:none;font:inherit}
+.btn:hover{background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+input{font:inherit;color:inherit;border:1px solid var(--line);background:var(--panel);border-radius:9px;padding:9px 12px;outline:none}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+form{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.err{color:var(--danger);margin-top:8px;min-height:20px}
+table{width:100%;border-collapse:collapse;margin-top:16px}
+td{padding:9px 8px;border-top:1px solid var(--line)}
+tr:hover td{background:var(--hover)}
+td a{color:inherit;text-decoration:none}
+.right{text-align:right;white-space:nowrap}
+.media{margin-top:18px;text-align:center}
+.media img,.media video{max-width:100%;max-height:70vh;border-radius:8px}
+.crumbs{margin-top:10px}
+.crumbs a{color:var(--accent);cursor:pointer}
+</style>
+</head>
+<body>
+<div class="top"><span class="logo">&#9635;</span><span id="site">Home NAS</span></div>
+<div class="card" id="box"><p class="muted">Loading…</p></div>
+<script src="/static/share.js"></script>
+</body>
+</html>

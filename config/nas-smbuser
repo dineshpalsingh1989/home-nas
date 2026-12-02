@@ -1,0 +1,30 @@
+#!/bin/bash
+# Keeps a Samba (Windows sharing) account in step with a NAS web account.
+# Called by the NAS app via sudo:  nas-smbuser set|role|del <user> [admin 0/1]   (password on stdin for "set")
+set -e
+act=$1 user=$2 admin=$3
+[[ $user =~ ^[a-z0-9_-]{2,32}$ ]] || { echo "bad username" >&2; exit 1; }
+# never touch real system accounts (pi, root, www-data, ...)
+if id "$user" >/dev/null 2>&1 && ! id -nG "$user" | grep -qw nasusers; then
+  echo "refusing: $user is a system account" >&2; exit 1
+fi
+
+set_role() {
+  if [ "$admin" = 1 ]; then usermod -aG nasadmin "$user"; else gpasswd -d "$user" nasadmin >/dev/null 2>&1 || true; fi
+}
+
+case $act in
+  set)
+    IFS= read -r pw
+    [ -n "$pw" ] || exit 1
+    id "$user" >/dev/null 2>&1 || useradd -M -N -g nasusers -s /usr/sbin/nologin "$user"
+    printf '%s\n%s\n' "$pw" "$pw" | smbpasswd -s -a "$user" >/dev/null
+    smbpasswd -e "$user" >/dev/null
+    set_role ;;
+  role)
+    id "$user" >/dev/null 2>&1 && set_role ;;
+  del)
+    smbpasswd -x "$user" >/dev/null 2>&1 || true
+    userdel "$user" 2>/dev/null || true ;;
+  *) echo "usage: nas-smbuser set|role|del <user> [0|1]" >&2; exit 1 ;;
+esac

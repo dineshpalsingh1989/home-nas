@@ -1,0 +1,171 @@
+"""Self-check for the NAS backend. Run: python3 test_app.py"""
+import os
+import tempfile
+from pathlib import Path
+
+tmp = Path(tempfile.mkdtemp())
+os.environ["NAS_DISK"] = str(tmp / "disk")
+os.environ["NAS_DB"] = str(tmp / "nas.db")
+(tmp / "disk").mkdir()
+(tmp / "disk" / "old-file.txt").write_text("existing data")
+
+import app as nas  # noqa: E402
+
+nas.HERE = tmp  # keep admin-password.txt out of the source folder
+nas.init()
+ADMIN_PW = (tmp / "admin-password.txt").read_text().strip()
+H = {"X-NAS": "1"}
+
+
+def client(user, pw):
+    c = nas.app.test_client()
+    r = c.post("/api/login", json={"username": user, "password": pw}, headers=H)
+    assert r.status_code == 200, r.get_json()
+    return c
+
+
+anon = nas.app.test_client()
+assert anon.get("/api/me").status_code == 401
+assert anon.post("/api/login", json={"username": "admin", "password": "nope"}, headers=H).status_code == 401
+assert anon.post("/api/login", json={"username": "admin", "password": ADMIN_PW}).status_code == 403  # no CSRF header
+
+admin = client("admin", ADMIN_PW)
+me = admin.get("/api/me").get_json()
+assert me["is_admin"] and {"home", "shared", "disk"} <= set(me["roots"])  # plus any extra USB drives
+assert me["root_names"]["disk"] == "Hard Disk"
+
+# admin sees existing disk files
+names = [i["name"] for i in admin.get("/api/list?root=disk&path=").get_json()["items"]]
+assert "old-file.txt" in names and ".nas-trash" not in names
+
+# create a normal user
+assert admin.post("/api/admin/users", json={"username": "amy", "password": "secret1"}, headers=H).status_code == 200
+amy = client("amy", "secret1")
+assert amy.get("/api/list?root=disk&path=").status_code == 403
+assert amy.get("/api/admin/users").status_code == 403
+assert amy.get("/api/admin/system").status_code == 403
+assert set(amy.get("/api/me").get_json()["roots"]) == {"home", "shared"}  # no USB drives for members
+
+# system page + speed test
+sysinfo = admin.get("/api/admin/system").get_json()
+assert "drives" in sysinfo and sysinfo["mem_total"] >= 0
+assert len(amy.get("/api/speedtest?mb=2").data) == 2 << 20
+assert amy.put("/api/speedtest", data=b"z" * 1000, headers=H).get_json()["bytes"] == 1000
+
+# path traversal is blocked
+for bad in ("../admin", "a/../../admin", ".nas-trash"):
+    assert amy.get(f"/api/list?root=home&path={bad}").status_code == 400, bad
+
+# chunked upload into a new subfolder, then download
+data = b"x" * 10 + b"y" * 5
+r = amy.put("/api/upload?root=home&path=docs/a.bin&offset=0&total=15", data=data[:10], headers=H)
+assert r.get_json() == {"done": False, "size": 10}
+assert amy.put("/api/upload?root=home&path=docs/a.bin&offset=99&total=15", data=b"z", headers=H).status_code == 409
+r = amy.put("/api/upload?root=home&path=docs/a.bin&offset=10&total=15", data=data[10:], headers=H)
+assert r.get_json()["done"]
+assert amy.get("/api/file?root=home&path=docs/a.bin&dl=1").data == data
+assert amy.put("/api/upload?root=home&path=x/.evil&offset=0&total=1", data=b"1", headers=H).status_code == 400
+
+# uploaded HTML is never served as HTML
+assert amy.put("/api/upload?root=home&path=p.html&offset=0&total=4", data=b"<b>x", headers=H).get_json()["done"]
+assert amy.get("/api/file?root=home&path=p.html").mimetype == "text/plain"
+
+# rename, move, search
+assert amy.post("/api/mkdir", json={"root": "home", "path": "", "name": "pics"}, headers=H).status_code == 200
+assert amy.post("/api/rename", json={"root": "home", "path": "docs/a.bin", "name": "b.bin"}, headers=H).status_code == 200
+assert amy.post("/api/move", json={"root": "home", "paths": ["docs/b.bin"], "dest": "pics"}, headers=H).status_code == 200
+assert amy.post("/api/move", json={"root": "home", "paths": ["pics"], "dest": "pics"}, headers=H).status_code == 400
+assert [i["path"] for i in amy.get("/api/search?root=home&q=b.bi").get_json()["items"]] == ["pics/b.bin"]
+
+# delete -> trash -> restore
+assert amy.post("/api/delete", json={"root": "home", "paths": ["pics/b.bin"]}, headers=H).status_code == 200
+t = amy.get("/api/trash").get_json()["items"]
+assert len(t) == 1 and t[0]["name"] == "b.bin"
+assert admin.get("/api/trash").get_json()["items"] == []  # trash is per user
+amy.post("/api/trash/restore", json={"ids": [t[0]["id"]]}, headers=H)
+assert amy.get("/api/file?root=home&path=pics/b.bin&dl=1").data == data
+
+# top folder can't be deleted
+assert amy.post("/api/delete", json={"root": "home", "paths": [""]}, headers=H).status_code == 400
+
+# admin sees users online and can kick a session
+users = {u["username"]: u for u in admin.get("/api/admin/users").get_json()["users"]}
+assert users["amy"]["online"] and users["amy"]["usage"] > 0
+sid = next(s["id"] for s in admin.get("/api/admin/sessions").get_json()["sessions"] if s["username"] == "amy")
+assert admin.delete(f"/api/admin/sessions/{sid}", headers=H).status_code == 200
+assert amy.get("/api/me").status_code == 401
+
+# last admin can't be demoted; activity log records actions
+admin_id = users["admin"]["id"]
+assert admin.post(f"/api/admin/users/{admin_id}", json={"is_admin": False}, headers=H).status_code == 400
+actions = {e["action"] for e in admin.get("/api/admin/log").get_json()["items"]}
+assert {"login", "login failed", "upload", "delete", "restore", "user created"} <= actions
+
+# ---- 2-step verification ----
+import base64, io, time, zipfile  # noqa: E401,E402
+assert nas.totp_code(base64.b32encode(b"12345678901234567890").decode(), 59) == "287082"  # RFC 6238 vector
+bob_admin = admin.post("/api/admin/users", json={"username": "bob", "password": "secret2"}, headers=H)
+bob = client("bob", "secret2")
+secret = bob.post("/api/2fa/setup", json={}, headers=H).get_json()["secret"]
+assert bob.post("/api/2fa/enable", json={"code": "000000"}, headers=H).status_code == 400
+assert bob.post("/api/2fa/enable", json={"code": nas.totp_code(secret, time.time())}, headers=H).status_code == 200
+c = nas.app.test_client()
+r = c.post("/api/login", json={"username": "bob", "password": "secret2"}, headers=H)
+assert r.status_code == 401 and r.get_json()["need_code"]
+assert c.post("/api/login", json={"username": "bob", "password": "secret2",
+                                  "code": nas.totp_code(secret, time.time())}, headers=H).status_code == 200
+assert c.get("/api/me").get_json()["totp"]
+
+# ---- account lockout after 10 failures in 15 min ----
+with nas.app.app_context():
+    for _ in range(10):
+        nas.db().execute("INSERT INTO log(ts,username,action) VALUES(?,?,?)", (time.time(), "bob", "login failed"))
+    nas.db().commit()
+assert nas.app.test_client().post("/api/login", json={"username": "bob", "password": "secret2"},
+                                  headers=H).status_code == 429
+
+# ---- zip download ----
+z = zipfile.ZipFile(io.BytesIO(admin.get("/api/zip?root=disk&path=NAS").data))
+assert any(n.endswith("pics/b.bin") for n in z.namelist())
+assert z.read(next(n for n in z.namelist() if n.endswith("pics/b.bin"))) == data
+
+# ---- share links ----
+amy = client("amy", "secret1")
+tok = amy.post("/api/shares", json={"root": "home", "path": "pics/b.bin", "days": 7}, headers=H).get_json()["token"]
+anon = nas.app.test_client()
+assert anon.get(f"/api/public/{tok}").get_json()["size"] == len(data)
+assert anon.get(f"/api/public/{tok}/file").data == data
+assert anon.get("/api/public/AAAAAAAAAAAAAAAAAAAAAA").status_code == 404
+# password-protected folder link
+tok2 = amy.post("/api/shares", json={"root": "home", "path": "pics", "password": "open1"}, headers=H).get_json()["token"]
+assert anon.get(f"/api/public/{tok2}").get_json()["locked"]
+assert anon.get(f"/api/public/{tok2}/file?path=b.bin").status_code == 403
+assert anon.post(f"/api/public/{tok2}/unlock", json={"password": "nope"}, headers=H).status_code == 401
+assert anon.post(f"/api/public/{tok2}/unlock", json={"password": "open1"}, headers=H).status_code == 200
+assert anon.get(f"/api/public/{tok2}/file?path=b.bin").data == data
+assert anon.get(f"/api/public/{tok2}/file?path=../docs").status_code == 400  # can't escape the shared folder
+assert "pics/b.bin" in zipfile.ZipFile(io.BytesIO(anon.get(f"/api/public/{tok2}/zip").data)).namelist()
+assert [s["downloads"] for s in amy.get("/api/shares").get_json()["items"] if s["token"] == tok][0] == 1
+assert amy.delete(f"/api/shares/{tok}", headers=H).status_code == 200
+assert anon.get(f"/api/public/{tok}").status_code == 404
+# security headers
+assert "script-src 'self'" in anon.get("/api/info").headers["Content-Security-Policy"]
+
+# ---- backup engine (rsync) ----
+src, dst = tmp / "bsrc", tmp / "bdst"
+(src / "sub").mkdir(parents=True)
+(src / "sub" / "keep.txt").write_text("v1")
+(src / "gone.txt").write_text("bye")
+(src / ".nas-trash").mkdir()
+ok, detail = nas.run_backup(src, dst)
+assert ok, detail
+assert (dst / "NAS-Backup" / "sub" / "keep.txt").read_text() == "v1"
+assert not (dst / "NAS-Backup" / ".nas-trash").exists()
+(src / "gone.txt").unlink()
+time.sleep(1.1)
+ok, detail = nas.run_backup(src, dst)
+assert ok and not (dst / "NAS-Backup" / "gone.txt").exists()
+assert list((dst / "NAS-Backup-old-versions").rglob("gone.txt")), "deleted file must be kept in old versions"
+assert not nas.run_backup(src, src / "inside")[0]  # refuses to back up into itself
+
+print("ALL TESTS PASSED")

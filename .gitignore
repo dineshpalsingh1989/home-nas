@@ -1,0 +1,6 @@
+# runtime data — never commit
+nas.db
+nas.db-*
+admin-password.txt
+__pycache__/
+*.pyc
