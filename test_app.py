@@ -218,6 +218,11 @@ amy.put("/api/upload?root=home&path=pics/new.bin&offset=0&total=3", data=b"abc",
 assert dsize("pics") == {"size": len(data) + 3, "files": 2}  # upload cleared the cached size
 assert amy.post("/api/dirsizes", json={"root": "home", "paths": ["../x"]}, headers=H).status_code == 400
 
+# ---- the generated first password is deleted once admin changes it ----
+assert (tmp / "admin-password.txt").exists()
+assert admin.post("/api/password", json={"old": ADMIN_PW, "new": "changed1"}, headers=H).status_code == 200
+assert not (tmp / "admin-password.txt").exists()
+
 # ---- installer: create-admin command ----
 import sys  # noqa: E402
 env = {**os.environ, "NAS_DISK": str(tmp / "disk"), "NAS_DB": str(tmp / "nas.db")}

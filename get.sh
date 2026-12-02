@@ -127,7 +127,7 @@ say "${B}3/3  Installing${N} ${D}(takes a few minutes the first time)${N}"
 sudo apt-get update -qq || true   # one broken third-party source shouldn't stop the install
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git >/dev/null
 if [ -d "$DIR/.git" ]; then
-  git -C "$DIR" fetch -q origin "$BRANCH"
+  git -C "$DIR" fetch -q --tags origin "$BRANCH"
   git -C "$DIR" checkout -q "$BRANCH"
   git -C "$DIR" merge -q --ff-only "origin/$BRANCH"
 elif [ -e "$DIR" ]; then

@@ -250,6 +250,13 @@ def tree_size(path):
     return total
 
 
+def forget_first_password(username):
+    """The generated first password is no longer valid once "admin" changes it, so stop keeping it around."""
+    f = HERE / "admin-password.txt"
+    if username == "admin" and f.exists():
+        f.unlink()
+
+
 def admin_only():
     if not g.user["is_admin"]:
         abort(403, "Admins only")
@@ -525,6 +532,7 @@ def api_password():
     db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(new), g.user["id"]))
     db().execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (g.user["id"], g.token))
     log("password changed")
+    forget_first_password(g.user["username"])
     smb_sync("set", g.user["username"], str(g.user["is_admin"]), pw=new)
     return jsonify(ok=True)
 
@@ -1150,6 +1158,7 @@ def admin_update_user(uid):
         db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(j["password"]), uid))
         db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         log("password reset", u["username"])
+        forget_first_password(u["username"])
         smb_sync("set", u["username"], str(u["is_admin"]), pw=j["password"])
     if j.get("reset_2fa"):
         db().execute("UPDATE users SET totp=NULL, totp_pending=NULL WHERE id=?", (uid,))
