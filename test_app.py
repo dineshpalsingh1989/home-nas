@@ -168,4 +168,54 @@ assert ok and not (dst / "NAS-Backup" / "gone.txt").exists()
 assert list((dst / "NAS-Backup-old-versions").rglob("gone.txt")), "deleted file must be kept in old versions"
 assert not nas.run_backup(src, src / "inside")[0]  # refuses to back up into itself
 
+# ---- thumbnails ----
+import shutil, subprocess  # noqa: E401,E402
+from PIL import Image  # noqa: E402
+home = tmp / "disk" / "NAS" / "users" / "amy"
+Image.new("RGB", (1200, 800), "red").save(home / "photo.jpg")
+Image.new("RGBA", (300, 300), (0, 0, 255, 0)).save(home / "clear.png")
+(home / "broken.jpg").write_bytes(b"not an image")
+r = amy.get("/api/thumb?root=home&path=photo.jpg")
+assert r.status_code == 200 and r.mimetype == "image/jpeg"
+assert max(Image.open(io.BytesIO(r.data)).size) == 360
+assert amy.get("/api/thumb?root=home&path=clear.png").status_code == 200
+assert amy.get("/api/thumb?root=home&path=broken.jpg").status_code == 404
+assert amy.get("/api/thumb?root=home&path=broken.jpg").status_code == 404  # cached failure, no retry
+assert amy.get("/api/thumb?root=home&path=pics").status_code == 404        # folders have no thumbnail
+assert ".nas-thumbs" not in [i["name"] for i in admin.get("/api/list?root=disk&path=").get_json()["items"]]
+if shutil.which("ffmpeg"):
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=320x240:rate=5",
+                    str(home / "clip.mp4")], check=True)
+    assert amy.get("/api/thumb?root=home&path=clip.mp4").mimetype == "image/jpeg"
+
+# ---- phone backup: skip files that are already there ----
+sizes = amy.post("/api/exists", json={"root": "home", "paths": ["photo.jpg", "nope.jpg"]}, headers=H).get_json()["sizes"]
+assert sizes["photo.jpg"] == (home / "photo.jpg").stat().st_size and sizes["nope.jpg"] is None
+assert amy.get("/api/qr?text=http://nas.local:8080").mimetype == "image/svg+xml"
+
+# ---- live activity ----
+amy.get("/api/file?root=home&path=pics/b.bin")
+amy.put("/api/upload?root=home&path=movie.mp4&offset=0&total=10", data=b"12345", headers=H)
+live = {s["username"]: s for s in admin.get("/api/admin/sessions").get_json()["sessions"]}
+assert live["amy"]["doing"] == "Uploading movie.mp4 (0%)", live["amy"]
+amy.get("/api/list?root=shared&path=")
+assert {s["username"]: s for s in admin.get("/api/admin/sessions").get_json()["sessions"]}["amy"]["doing"] == "Browsing Shared"
+assert amy.get("/api/admin/smb").status_code == 403
+assert isinstance(admin.get("/api/admin/smb").get_json()["sessions"], list)
+
+# ---- folder sizes (background count, then cached; refreshed after changes) ----
+def dsize(rel):
+    for _ in range(50):
+        v = amy.post("/api/dirsizes", json={"root": "home", "paths": [rel]}, headers=H).get_json()["sizes"][rel]
+        if v:
+            return v
+        time.sleep(0.1)
+    raise AssertionError("folder size never arrived")
+
+
+assert dsize("pics") == {"size": len(data), "files": 1}
+amy.put("/api/upload?root=home&path=pics/new.bin&offset=0&total=3", data=b"abc", headers=H)
+assert dsize("pics") == {"size": len(data) + 3, "files": 2}  # upload cleared the cached size
+assert amy.post("/api/dirsizes", json={"root": "home", "paths": ["../x"]}, headers=H).status_code == 400
+
 print("ALL TESTS PASSED")

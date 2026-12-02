@@ -1,0 +1,19 @@
+# Changelog
+
+## v1.1 — 2026-12-02
+
+### Added
+- **Photo & video thumbnails** with a new **grid view** (switch with the list/grid buttons). Generated on the Pi with Pillow and ffmpeg, cached on the disk, and phone photos come out the right way up.
+- **Folder sizes**: every folder shows its total size and number of files. They're counted in the background, remembered, and updated as soon as files change.
+- **Live activity** (Admin): what each person is doing right now ("Uploading IMG_4410.MOV (64%)", "Watching Kids concert.mp4"), plus every Windows File Explorer connection with its open files and encryption.
+- **Phone backup** page: one-tap backup that skips photos already on the NAS (sorted by year-month), a QR code to open the NAS on a phone, and step-by-step guides for automatic backup (FolderSync on Android, PhotoSync on iPhone).
+- **App icon** and web app manifest, so "Add to Home Screen" gives a real icon.
+- Screenshots, MIT license, GitHub Actions tests, this changelog and a security policy.
+
+### Changed
+- Admin tabs renamed to **Users · Live activity · History**.
+- Thumbnails are excluded from backups and hidden from Windows sharing.
+
+## v1.0 — 2026-12-02
+
+First release: accounts with private and shared folders, drag-and-drop uploads with live speed, previews, share links, zip downloads, 30-day trash, scheduled backups to a second USB drive, drives page, Windows sharing (SMB3), TV streaming (DLNA), 2-step verification, lockouts, strict CSP and a full activity log.

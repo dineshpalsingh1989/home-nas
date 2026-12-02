@@ -3,7 +3,7 @@ set -e
 cd ~/nas-app
 sudo apt-get update -qq || true   # a dead ntop repo on this Pi errors; Debian repos still refresh
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
-  python3-flask python3-waitress python3-qrcode samba minidlna smartmontools rsync >/dev/null
+  python3-flask python3-waitress python3-qrcode python3-pil ffmpeg samba minidlna smartmontools rsync >/dev/null
 
 python3 test_app.py
 
