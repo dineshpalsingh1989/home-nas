@@ -57,7 +57,12 @@ CREATE TABLE IF NOT EXISTS shares(token TEXT PRIMARY KEY, user_id INTEGER, root 
   is_dir INTEGER, created REAL, expires REAL, pw TEXT, downloads INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY, started REAL, finished REAL, ok INTEGER, target TEXT,
   detail TEXT, by TEXT);
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY, user_id INTEGER, kind TEXT, amount INTEGER, note TEXT,
+  status TEXT NOT NULL DEFAULT 'open', created REAL, decided REAL, decided_by TEXT);
 """
+GB = 1024 ** 3
+DEFAULT_QUOTA = 50 * GB
+EMAIL_RE = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
 
 
 def init(default_admin=True, make_dirs=True):
@@ -67,11 +72,17 @@ def init(default_admin=True, make_dirs=True):
     con = sqlite3.connect(DB_PATH)
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
-    for col in ("totp TEXT", "totp_pending TEXT"):  # added after first release
+    for col in ("totp TEXT", "totp_pending TEXT", "email TEXT", "quota INTEGER",  # added after first release
+                "status TEXT NOT NULL DEFAULT 'active'", "must_change INTEGER NOT NULL DEFAULT 0"):
         try:
             con.execute(f"ALTER TABLE users ADD COLUMN {col}")
         except sqlite3.OperationalError:
             pass
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email IS NOT NULL")
+    if not con.execute("SELECT 1 FROM settings WHERE key='quotas_v1'").fetchone():
+        # first time with storage limits: members get the 50 GB default, admins stay unlimited
+        con.execute("UPDATE users SET quota=? WHERE is_admin=0 AND quota IS NULL", (DEFAULT_QUOTA,))
+        con.execute("INSERT INTO settings VALUES('quotas_v1','1')")
     con.execute("INSERT OR IGNORE INTO settings VALUES('secret',?)", (secrets.token_hex(32),))
     if default_admin and not con.execute("SELECT 1 FROM users").fetchone():
         pw = secrets.token_urlsafe(9)
@@ -401,7 +412,9 @@ def note_activity():
 
 # ---------- request guard ----------
 
-PUBLIC = {"/api/login", "/api/info"}
+PUBLIC = {"/api/login", "/api/info", "/api/register", "/api/forgot"}
+# with a temporary password, only these work until a new password is chosen
+MUST_CHANGE_OK = {"/api/me", "/api/password", "/api/logout"}
 
 
 @app.before_request
@@ -420,6 +433,10 @@ def guard():
     if not row or now - row["seen"] > SESSION_SECS:
         abort(401, "Please log in")
     g.user, g.token = row, tok
+    if row["status"] != "active":
+        abort(403, "Your account is waiting for an admin to approve it")
+    if row["must_change"] and request.path not in MUST_CHANGE_OK:
+        abort(403, "Choose a new password first")
     what = describe()
     if what:
         ACTIVE[tok] = {"t": now, "what": what}
@@ -529,7 +546,110 @@ def tfa_disable():
 
 @app.get("/api/info")
 def api_info():
-    return jsonify(site_name=setting("site_name", "Home NAS"))
+    return jsonify(site_name=setting("site_name", "Home NAS"), register=setting("register_mode", "approval"))
+
+
+# ---------- storage limits ----------
+
+_usage = {}
+
+
+def usage_of(name, fresh=False):
+    """Bytes in someone's My Files (cached 60 s: walking a big folder is slow)."""
+    hit = _usage.get(name)
+    if hit and not fresh and time.time() - hit[0] < 60:
+        return hit[1]
+    v = tree_size(HOMES / name)
+    _usage[name] = (time.time(), v)
+    return v
+
+
+def gb(n):
+    return f"{n / GB:.0f} GB" if n >= 10 * GB else f"{n / GB:.1f} GB"
+
+
+def capacity(override=None, extra=0):
+    """Can the disk keep every promise? room = free space minus space promised to people but not used yet.
+    override = {username: new_limit} to try a change; extra = a new account's limit."""
+    du = shutil.disk_usage(DISK)
+    promised, people = extra, 1 if extra else 0
+    for u in db().execute("SELECT username, quota FROM users"):
+        people += 1
+        q = (override or {}).get(u["username"], u["quota"])
+        if q:
+            promised += max(0, q - usage_of(u["username"]))
+    return {"total": du.total, "used": du.used, "free": du.free, "promised": promised,
+            "room": du.free - promised, "people": people}
+
+
+def check_room(override=None, extra=0):
+    c = capacity(override, extra)
+    if c["room"] < 0:
+        abort(409, f"Not enough disk space to promise that: {gb(c['free'])} is free, but people would be "
+                   f"promised {gb(c['promised'])} more than they use now. Lower someone's limit, free up space, "
+                   f"or add a bigger disk.")
+    return c
+
+
+def close_requests(uid, kind, status="done"):
+    db().execute("UPDATE requests SET status=?, decided=?, decided_by=? WHERE user_id=? AND kind=? AND status='open'",
+                 (status, time.time(), g.user["username"], uid, kind))
+
+
+@app.post("/api/register")
+def api_register():
+    mode = setting("register_mode", "approval")
+    if mode == "off":
+        abort(403, "Sign-up is turned off. Ask the admin to make you an account.")
+    addr = ip()
+    if too_many_fails(addr):
+        abort(429, "Too many attempts. Wait 5 minutes and try again.")
+    note_fail(addr)  # every sign-up counts toward the per-device limit, so nobody can mass-create accounts
+    j = body()
+    name = (j.get("username") or "").strip().lower()
+    email = (j.get("email") or "").strip().lower() or None
+    pw = j.get("password") or ""
+    if not USER_RE.match(name):
+        abort(400, "Username: 2-32 characters, a-z 0-9 _ - only")
+    if email and not EMAIL_RE.match(email):
+        abort(400, "That email address doesn't look right")
+    if len(pw) < 8:
+        abort(400, "Password must be at least 8 characters")
+    if pw != (j.get("password2") or ""):
+        abort(400, "The two passwords don't match")
+    if db().execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
+        abort(409, "That username is taken")
+    if email and db().execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+        abort(409, "That email is already used by another account")
+    pending = mode == "approval"
+    if not pending:
+        check_room(extra=DEFAULT_QUOTA)
+    cur = db().execute("INSERT INTO users(username,pw,is_admin,created,email,quota,status) VALUES(?,?,0,?,?,?,?)",
+                       (name, generate_password_hash(pw), time.time(), email, DEFAULT_QUOTA,
+                        "pending" if pending else "active"))
+    if pending:
+        db().execute("INSERT INTO requests(user_id,kind,amount,created) VALUES(?,?,?,?)",
+                     (cur.lastrowid, "signup", DEFAULT_QUOTA, time.time()))
+    else:
+        (HOMES / name).mkdir(parents=True, exist_ok=True)
+    log("signed up", "waiting for approval" if pending else "", username=name)
+    return jsonify(ok=True, pending=pending)
+
+
+@app.post("/api/forgot")
+def api_forgot():
+    addr = ip()
+    if too_many_fails(addr):
+        abort(429, "Too many attempts. Wait 5 minutes and try again.")
+    note_fail(addr)
+    who = (body().get("login") or "").strip().lower()
+    u = db().execute("SELECT id, username FROM users WHERE username=? OR email=?", (who, who)).fetchone() if who else None
+    if u and not db().execute("SELECT 1 FROM requests WHERE user_id=? AND kind='reset' AND status='open'",
+                              (u["id"],)).fetchone():
+        db().execute("INSERT INTO requests(user_id,kind,created) VALUES(?,?,?)", (u["id"], "reset", time.time()))
+        log("asked for password reset", "", username=u["username"])
+    # the same answer either way, so nobody can use this to find out which accounts exist
+    return jsonify(ok=True)
 
 
 @app.post("/api/login")
@@ -544,11 +664,13 @@ def api_login():
                           (name, time.time() - 900)).fetchone()[0]
     if recent >= 10:
         abort(429, "This account is locked for 15 minutes after too many failed sign-ins.")
-    u = db().execute("SELECT * FROM users WHERE username=?", (name,)).fetchone()
+    u = db().execute("SELECT * FROM users WHERE username=? OR email=?", (name, name)).fetchone() if name else None
     if not u or not check_password_hash(u["pw"], j.get("password") or ""):
         note_fail(addr)
         log("login failed", "", username=name or "?")
         abort(401, "Wrong username or password")
+    if u["status"] != "active":
+        abort(403, "Your account is waiting for an admin to approve it")
     if u["totp"]:
         if not j.get("code"):
             return jsonify(error="Enter the 6-digit code from your authenticator app", need_code=True), 401
@@ -581,9 +703,14 @@ def api_logout():
 def api_me():
     du = shutil.disk_usage(DISK)
     names = root_names(g.user)
-    return jsonify(username=g.user["username"], is_admin=bool(g.user["is_admin"]), totp=bool(g.user["totp"]),
-                   roots=list(names), root_names=names, site_name=setting("site_name", "Home NAS"),
-                   disk={"total": du.total, "used": du.used, "free": du.free})
+    out = dict(username=g.user["username"], is_admin=bool(g.user["is_admin"]), totp=bool(g.user["totp"]),
+               roots=list(names), root_names=names, site_name=setting("site_name", "Home NAS"),
+               disk={"total": du.total, "used": du.used, "free": du.free}, email=g.user["email"],
+               must_change=bool(g.user["must_change"]), quota=g.user["quota"],
+               used=usage_of(g.user["username"]) if not g.user["must_change"] else 0)
+    if g.user["is_admin"]:
+        out["open_requests"] = db().execute("SELECT COUNT(*) FROM requests WHERE status='open'").fetchone()[0]
+    return jsonify(out)
 
 
 @app.post("/api/password")
@@ -594,7 +721,9 @@ def api_password():
     new = j.get("new") or ""
     if len(new) < 6:
         abort(400, "New password must be at least 6 characters")
-    db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(new), g.user["id"]))
+    if g.user["must_change"] and check_password_hash(g.user["pw"], new):
+        abort(400, "Choose a password that's different from the temporary one")
+    db().execute("UPDATE users SET pw=?, must_change=0 WHERE id=?", (generate_password_hash(new), g.user["id"]))
     db().execute("DELETE FROM sessions WHERE user_id=? AND token<>?", (g.user["id"], g.token))
     log("password changed")
     forget_first_password(g.user["username"])
@@ -889,6 +1018,13 @@ def api_upload():
     except ValueError:
         abort(400, "Bad offset")
     part = dest.with_name("." + dest.name + ".part")  # hidden until complete
+    quota, me = g.user["quota"], g.user["username"]
+    if offset == 0 and a.get("root") == "home" and quota:
+        # shortcut: usage is cached 60 s, so many uploads started at once can go slightly over; fine for a family
+        left = quota - usage_of(me)
+        if total > left:
+            abort(413, f"Not enough room in your {gb(quota)}: {gb(max(left, 0))} left. "
+                       f"Ask for more in Settings ➜ Your storage.")
     if offset == 0:
         dest.parent.mkdir(parents=True, exist_ok=True)
         mode = "wb"
@@ -907,8 +1043,39 @@ def api_upload():
         abort(409, "A folder with that name already exists")
     os.replace(part, dest)
     dirsize_forget(dest)
+    if a.get("root") == "home":
+        _usage.pop(me, None)
     log("upload", f"{a.get('root')}:{a.get('path')}")
     return jsonify(done=True, size=size)
+
+
+# ---------- requests: more storage (members ask, admins decide) ----------
+
+@app.get("/api/requests")
+def my_requests():
+    rows = db().execute("SELECT id,kind,amount,note,status,created,decided FROM requests WHERE user_id=? "
+                        "AND kind='storage' ORDER BY id DESC LIMIT 10", (g.user["id"],)).fetchall()
+    return jsonify(items=[dict(r) for r in rows])
+
+
+@app.post("/api/requests")
+def ask_storage():
+    j = body()
+    try:
+        want = int(j.get("amount_gb")) * GB
+    except (TypeError, ValueError):
+        abort(400, "Choose how much space you need")
+    if g.user["quota"] is None:
+        abort(400, "You don't have a limit")
+    if want <= g.user["quota"] or want > 100_000 * GB:
+        abort(400, "Ask for more than your current limit")
+    if db().execute("SELECT 1 FROM requests WHERE user_id=? AND kind='storage' AND status='open'",
+                    (g.user["id"],)).fetchone():
+        abort(409, "You already have a request waiting for the admin")
+    db().execute("INSERT INTO requests(user_id,kind,amount,note,created) VALUES(?,?,?,?,?)",
+                 (g.user["id"], "storage", want, (j.get("note") or "").strip()[:300], time.time()))
+    log("asked for more storage", gb(want))
+    return jsonify(ok=True)
 
 
 @app.post("/api/mkdir")
@@ -1177,15 +1344,68 @@ def admin_users():
     admin_only()
     now = time.time()
     out = []
-    for u in db().execute("SELECT id,username,is_admin,created,last_login,totp IS NOT NULL AS tfa "
-                          "FROM users ORDER BY username"):
+    for u in db().execute("SELECT id,username,is_admin,created,last_login,totp IS NOT NULL AS tfa,email,quota,"
+                          "status,must_change FROM users ORDER BY username"):
         seen = db().execute("SELECT MAX(last_seen) AS s, COUNT(*) AS n FROM sessions WHERE user_id=?",
                             (u["id"],)).fetchone()
-        # shortcut: walks each home folder per request; cache it if homes get huge
         out.append({**dict(u), "last_seen": seen["s"], "online": bool(seen["s"] and now - seen["s"] < ONLINE_SECS),
-                    "sessions": seen["n"], "usage": tree_size(HOMES / u["username"])})
+                    "sessions": seen["n"], "usage": usage_of(u["username"])})
     failed = db().execute("SELECT COUNT(*) FROM log WHERE action='login failed' AND ts>?", (now - 86400,)).fetchone()[0]
-    return jsonify(users=out, failed_24h=failed)
+    return jsonify(users=out, failed_24h=failed, capacity=capacity())
+
+
+@app.get("/api/admin/requests")
+def admin_requests():
+    admin_only()
+    rows = db().execute("SELECT r.*, u.username, u.email, u.quota FROM requests r LEFT JOIN users u ON u.id=r.user_id "
+                        "WHERE r.status='open' OR r.decided>? ORDER BY r.status='open' DESC, r.id DESC LIMIT 60",
+                        (time.time() - 14 * 86400,)).fetchall()
+    items = [{**dict(r), "usage": usage_of(r["username"]) if r["username"] else 0} for r in rows]
+    return jsonify(items=items, capacity=capacity())
+
+
+@app.post("/api/admin/requests/<int:rid>")
+def admin_decide(rid):
+    """Approve or deny a sign-up, a password reset or a storage request."""
+    admin_only()
+    r = db().execute("SELECT * FROM requests WHERE id=? AND status='open'", (rid,)).fetchone()
+    if not r:
+        abort(404, "That request was already handled")
+    u, j = target_user(r["user_id"]), body()
+    yes = j.get("action") == "approve"
+    if r["kind"] == "signup":
+        if yes:
+            check_room()  # the pending account's 50 GB is already counted, so this just confirms there's room
+            db().execute("UPDATE users SET status='active' WHERE id=?", (u["id"],))
+            (HOMES / u["username"]).mkdir(parents=True, exist_ok=True)
+        else:
+            db().execute("DELETE FROM users WHERE id=?", (u["id"],))
+        log("approved sign-up" if yes else "rejected sign-up", u["username"])
+    elif r["kind"] == "storage":
+        if yes:
+            amount = int(j.get("amount_gb") or r["amount"] / GB) * GB
+            check_room({u["username"]: amount})
+            db().execute("UPDATE users SET quota=? WHERE id=?", (amount, u["id"]))
+        log("approved more storage" if yes else "denied more storage", f"{u['username']} {gb(r['amount'])}")
+    elif r["kind"] == "reset":
+        if yes:
+            set_temp_password(u, j.get("password") or "")
+        log("reset password" if yes else "ignored reset request", u["username"])
+    db().execute("UPDATE requests SET status=?, decided=?, decided_by=? WHERE id=?",
+                 ("approved" if yes else "denied", time.time(), g.user["username"], rid))
+    db().commit()
+    return jsonify(ok=True)
+
+
+def set_temp_password(u, pw):
+    """Admin-chosen passwords are temporary: the person must pick their own at the next sign-in."""
+    if len(pw) < 6:
+        abort(400, "Password must be at least 6 characters")
+    must = int(u["id"] != g.user["id"])
+    db().execute("UPDATE users SET pw=?, must_change=? WHERE id=?", (generate_password_hash(pw), must, u["id"]))
+    db().execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
+    forget_first_password(u["username"])
+    smb_sync("set", u["username"], str(u["is_admin"]), pw=pw)
 
 
 @app.post("/api/admin/users")
@@ -1199,8 +1419,11 @@ def admin_create_user():
         abort(400, "Password must be at least 6 characters")
     if db().execute("SELECT 1 FROM users WHERE username=?", (name,)).fetchone():
         abort(409, "That username is taken")
-    db().execute("INSERT INTO users(username,pw,is_admin,created) VALUES(?,?,?,?)",
-                 (name, generate_password_hash(pw), int(bool(j.get("is_admin"))), time.time()))
+    quota = None if j.get("is_admin") else DEFAULT_QUOTA
+    if quota:
+        check_room(extra=quota)
+    db().execute("INSERT INTO users(username,pw,is_admin,created,quota) VALUES(?,?,?,?,?)",
+                 (name, generate_password_hash(pw), int(bool(j.get("is_admin"))), time.time(), quota))
     (HOMES / name).mkdir(parents=True, exist_ok=True)
     log("user created", name)
     smb_sync("set", name, str(int(bool(j.get("is_admin")))), pw=pw)
@@ -1223,13 +1446,15 @@ def admin_update_user(uid):
     admin_only()
     u, j = target_user(uid), body()
     if "password" in j:
-        if len(j["password"] or "") < 6:
-            abort(400, "Password must be at least 6 characters")
-        db().execute("UPDATE users SET pw=? WHERE id=?", (generate_password_hash(j["password"]), uid))
-        db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+        set_temp_password(u, j["password"] or "")
+        close_requests(uid, "reset")
         log("password reset", u["username"])
-        forget_first_password(u["username"])
-        smb_sync("set", u["username"], str(u["is_admin"]), pw=j["password"])
+    if "quota_gb" in j:
+        quota = None if j["quota_gb"] in (None, "", 0) else int(j["quota_gb"]) * GB
+        if quota:
+            check_room({u["username"]: quota})
+        db().execute("UPDATE users SET quota=? WHERE id=?", (quota, uid))
+        log("storage limit changed", f"{u['username']}: {gb(quota) if quota else 'no limit'}")
     if j.get("reset_2fa"):
         db().execute("UPDATE users SET totp=NULL, totp_pending=NULL WHERE id=?", (uid,))
         log("2-step reset", u["username"])
@@ -1252,6 +1477,7 @@ def admin_delete_user(uid):
         abort(400, "You cannot delete yourself")
     db().execute("DELETE FROM sessions WHERE user_id=?", (uid,))
     db().execute("DELETE FROM users WHERE id=?", (uid,))
+    db().execute("UPDATE requests SET status='denied' WHERE user_id=? AND status='open'", (uid,))
     log("user deleted", f"{u['username']} (files kept in NAS/users/{u['username']})")
     smb_sync("del", u["username"])
     return jsonify(ok=True)
@@ -1420,11 +1646,19 @@ def admin_log():
 @app.post("/api/admin/settings")
 def admin_settings():
     admin_only()
-    name = (body().get("site_name") or "").strip()[:40]
-    if not name:
-        abort(400, "Name cannot be empty")
-    db().execute("INSERT OR REPLACE INTO settings VALUES('site_name',?)", (name,))
-    log("settings changed", f"site name = {name}")
+    j = body()
+    if "site_name" in j:
+        name = (j.get("site_name") or "").strip()[:40]
+        if not name:
+            abort(400, "Name cannot be empty")
+        db().execute("INSERT OR REPLACE INTO settings VALUES('site_name',?)", (name,))
+        log("settings changed", f"site name = {name}")
+    if "register_mode" in j:
+        if j["register_mode"] not in ("off", "approval", "open"):
+            abort(400, "Bad sign-up setting")
+        db().execute("INSERT OR REPLACE INTO settings VALUES('register_mode',?)", (j["register_mode"],))
+        log("settings changed", f"sign-up = {j['register_mode']}")
+    db().commit()
     return jsonify(ok=True)
 
 

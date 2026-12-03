@@ -56,7 +56,10 @@ Your files stay at home. No subscriptions, no third-party cloud.
 
 | | Feature | |
 |---|---|---|
-| 🔐 | **Sign-in for each family member** | Private *My Files* per person, plus a *Shared* folder for everyone |
+| 🔐 | **Sign-in for each family member** | Private *My Files* per person, plus a *Shared* folder for everyone. Sign in with username or email |
+| 🙋 | **Create account** | People sign up themselves; an admin approves (or turn sign-up off / open) |
+| 🔑 | **Forgot password** | The admin sets a temporary password, and the person must choose their own at the next sign-in |
+| 💾 | **50 GB each + requests** | Personal storage limit with a usage bar. "Request more space" goes to the admin, who can only approve what the disk can really hold |
 | 🖱️ | **Drag & drop uploads** | Files *and whole folders*, big files sent in 8 MB pieces, live **speed + time left** |
 | 🖼️ | **Thumbnails & grid view** | Photo and video thumbnails (Pillow + ffmpeg), cached, phone photos the right way up |
 | 📏 | **Folder sizes** | Total size and file count for every folder, counted in the background |

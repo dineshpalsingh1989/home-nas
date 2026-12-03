@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.5.0 — 2026-12-03
+
+### Added
+- **Create account** on the sign-in page: username, optional email, password typed twice (with a live "passwords match" check). New accounts **wait for an admin to approve** them. Admins can change this in Settings: approval needed / anyone / nobody.
+- **Sign in with username or email.**
+- **Forgot password?** It asks the admin, who sets a **temporary password** (an easy-to-read one is suggested). The person **must choose their own** at the next sign-in, and nothing else works until they do.
+- **50 GB of storage per person** by default (admins: no limit). Shown in the sidebar and Settings. Uploads that don't fit are refused with a clear message. Shared and Trash don't count.
+- **Request more space** (100 GB to 1 TB, with a reason). Admins see it in **Admin ➜ Requests**.
+- **Approval checks the disk:** the Requests page shows the disk size, free space, space **promised to people but not used yet**, and the **room left to give**. An approval that would promise more than the disk can hold is blocked, for storage requests, new accounts and limit changes alike.
+- Admin ➜ Users: each person's usage bar, a **Limit** button, and "waiting for approval" / "temp password" badges. A red badge on **Admin** shows waiting requests.
+
+### Notes
+- Existing members get the 50 GB default once. Admins stay unlimited.
+- Limits apply to uploads through the website. Copies made in Windows File Explorer aren't limited yet.
+
 ## v1.4.0 — 2026-12-03
 
 ### Added

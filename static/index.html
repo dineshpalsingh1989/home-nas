@@ -36,7 +36,7 @@ button,input,select{font:inherit;color:inherit}
 .btn:disabled{opacity:.5;cursor:default}
 .icon-btn{border:0;background:none;padding:6px;border-radius:8px;cursor:pointer;color:var(--muted);display:inline-flex}
 .icon-btn:hover{background:var(--hover);color:var(--text)}
-input[type=text],input[type=password],input[type=search],select{border:1px solid var(--line);background:var(--panel);
+input[type=text],input[type=password],input[type=search],input[type=email],select{border:1px solid var(--line);background:var(--panel);
   border-radius:9px;padding:8px 11px;outline:none;width:100%}
 input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 svg{flex:none}
@@ -50,6 +50,11 @@ svg{flex:none}
 .login label{display:block;font-weight:500;margin:12px 0 6px}
 .login .btn{width:100%;justify-content:center;margin-top:20px;padding:10px}
 .err{color:var(--danger);min-height:20px;margin-top:10px;font-size:13px}
+.ok-msg{color:var(--ok)}
+.login-links{display:flex;justify-content:space-between;margin-top:6px}
+.linkbtn{border:0;background:none;color:var(--accent);cursor:pointer;padding:4px 0;font-size:13.5px}
+.linkbtn:hover{text-decoration:underline}
+.nav .count{margin-left:auto;background:var(--danger);color:#fff;border-radius:20px;font-size:11px;font-weight:700;padding:1px 7px}
 
 /* layout */
 .app{display:grid;grid-template-columns:240px 1fr;height:100%}
@@ -204,7 +209,7 @@ img.th{width:28px;height:28px;object-fit:cover;border-radius:6px;flex:none;backg
     <div class="avatar" style="background:var(--accent);width:44px;height:44px;border-radius:12px" id="loginLogo"></div>
     <h1 id="loginTitle">Home NAS</h1>
     <p>Sign in to your files</p>
-    <label for="lu">Username</label>
+    <label for="lu">Username or email</label>
     <input type="text" id="lu" autocomplete="username" autocapitalize="none" required>
     <label for="lp">Password</label>
     <input type="password" id="lp" autocomplete="current-password" required>
@@ -212,6 +217,48 @@ img.th{width:28px;height:28px;object-fit:cover;border-radius:6px;flex:none;backg
       <input type="text" id="lc" inputmode="numeric" autocomplete="one-time-code" maxlength="7"></div>
     <button class="btn primary" type="submit">Sign in</button>
     <div class="err" id="loginErr" role="alert"></div>
+    <div class="login-links"><button type="button" class="linkbtn" id="toReg">Create account</button>
+      <button type="button" class="linkbtn" id="toForgot">Forgot password?</button></div>
+  </form>
+
+  <form class="card hidden" id="regForm">
+    <h1>Create account</h1>
+    <p>An admin approves new accounts before you can sign in.</p>
+    <label for="ru">Username</label>
+    <input type="text" id="ru" autocomplete="username" autocapitalize="none" required minlength="2" maxlength="32" pattern="[a-zA-Z0-9_\-]+" title="Letters, numbers, _ and - only">
+    <label for="re">Email <span class="muted" style="font-weight:400">(optional, you can sign in with it too)</span></label>
+    <input type="email" id="re" autocomplete="email">
+    <label for="rp">Password <span class="muted" style="font-weight:400">(at least 8 characters)</span></label>
+    <input type="password" id="rp" autocomplete="new-password" required minlength="8">
+    <label for="rp2">Type the password again</label>
+    <input type="password" id="rp2" autocomplete="new-password" required minlength="8">
+    <div id="rpMatch" class="muted" style="font-size:12.5px;min-height:18px;margin-top:6px"></div>
+    <button class="btn primary" type="submit">Create account</button>
+    <div class="err" id="regErr" role="alert"></div>
+    <div class="login-links"><button type="button" class="linkbtn" data-back>← Back to sign in</button></div>
+  </form>
+
+  <form class="card hidden" id="forgotForm">
+    <h1>Forgot password</h1>
+    <p>We'll ask the admin to reset it. They'll give you a temporary password, and you choose your own when you sign in.</p>
+    <label for="fu">Username or email</label>
+    <input type="text" id="fu" autocapitalize="none" required>
+    <button class="btn primary" type="submit">Ask the admin</button>
+    <div class="err" id="forgotErr" role="alert"></div>
+    <div class="login-links"><button type="button" class="linkbtn" data-back>← Back to sign in</button></div>
+  </form>
+
+  <form class="card hidden" id="mustForm">
+    <h1>Choose a new password</h1>
+    <p>You signed in with a temporary password. Pick your own to continue.</p>
+    <label for="mp0">Temporary password</label>
+    <input type="password" id="mp0" autocomplete="current-password" required>
+    <label for="mp1">New password <span class="muted" style="font-weight:400">(at least 8 characters)</span></label>
+    <input type="password" id="mp1" autocomplete="new-password" required minlength="8">
+    <label for="mp2">Type it again</label>
+    <input type="password" id="mp2" autocomplete="new-password" required minlength="8">
+    <button class="btn primary" type="submit">Save and continue</button>
+    <div class="err" id="mustErr" role="alert"></div>
   </form>
 </div>
 
