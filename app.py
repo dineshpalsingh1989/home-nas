@@ -334,6 +334,71 @@ def describe():
     return None  # thumbnails, polling etc. don't change what someone is "doing"
 
 
+# ---------- fair sharing + rest mode ----------
+
+# Heavy jobs take turns, so one person searching the whole disk or zipping a huge folder
+# can't slow everyone else down. Extra requests wait their turn instead of failing.
+SEARCH_SLOTS = threading.BoundedSemaphore(2)
+ZIP_SLOTS = threading.BoundedSemaphore(2)
+
+LAST_ACTIVITY = [time.time()]
+REST = {"resting": False, "since": None, "freed_mb": 0}
+REST_TRIM_AFTER = int(os.environ.get("NAS_REST_TRIM", 5 * 60))        # quiet 5 min: hand unused memory back
+REST_RESTART_AFTER = int(os.environ.get("NAS_REST_RESTART", 30 * 60))  # quiet 30 min + still big: restart fresh
+REST_RESTART_MB = int(os.environ.get("NAS_REST_RESTART_MB", 64))  # a fresh start is ~44 MB
+REST_CHECK = int(os.environ.get("NAS_REST_CHECK", 60))
+
+
+def rss_mb():
+    for line in read("/proc/self/status").splitlines():
+        if line.startswith("VmRSS:"):
+            return int(line.split()[1]) // 1024
+    return 0
+
+
+def rest_action(idle, mem_mb, busy, resting):
+    """What rest mode should do now. Pure function so it's easy to test."""
+    if busy or idle < REST_TRIM_AFTER:
+        return None
+    if idle >= REST_RESTART_AFTER and mem_mb > REST_RESTART_MB:
+        return "restart"
+    return None if resting else "trim"
+
+
+def release_memory():
+    import ctypes
+    import gc
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)  # glibc keeps freed memory unless asked to return it
+    except (OSError, AttributeError):
+        pass
+
+
+def rest_loop():
+    while True:
+        time.sleep(REST_CHECK)
+        try:
+            busy = BK["running"] or bool(_ds_queue) or ZIP_SLOTS._value < 2 or SEARCH_SLOTS._value < 2
+            act = rest_action(time.time() - LAST_ACTIVITY[0], rss_mb(), busy, REST["resting"])
+            if act == "trim":
+                before = rss_mb()
+                release_memory()
+                REST.update(resting=True, since=time.time(), freed_mb=max(0, before - rss_mb()))
+            elif act == "restart":
+                # sessions, shares and settings live in the database, so nobody is signed out
+                os._exit(0)  # nas.service has Restart=always: back in ~3 s at its small starting size
+        except Exception:  # rest mode must never take the NAS down by accident
+            pass
+
+
+@app.before_request
+def note_activity():
+    LAST_ACTIVITY[0] = time.time()
+    if REST["resting"]:
+        REST.update(resting=False, since=None)
+
+
 # ---------- request guard ----------
 
 PUBLIC = {"/api/login", "/api/info"}
@@ -580,17 +645,18 @@ def api_search():
     if len(q) < 2:
         abort(400, "Type at least 2 letters")
     found = []
-    for dp, dirs, files in os.walk(base):
-        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
-        for n in dirs + files:
-            if q in n.lower() and not n.startswith("."):
-                p = Path(dp) / n
-                try:
-                    found.append(entry(p, p.relative_to(base).as_posix()))
-                except OSError:
-                    continue
-                if len(found) >= 300:
-                    return jsonify(items=found, truncated=True)
+    with SEARCH_SLOTS:  # walking a big disk is heavy: at most 2 searches at once, others wait
+        for dp, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
+            for n in dirs + files:
+                if q in n.lower() and not n.startswith("."):
+                    p = Path(dp) / n
+                    try:
+                        found.append(entry(p, p.relative_to(base).as_posix()))
+                    except OSError:
+                        continue
+                    if len(found) >= 300:
+                        return jsonify(items=found, truncated=True)
     return jsonify(items=found, truncated=False)
 
 
@@ -619,24 +685,28 @@ class _ZipPipe:
 
 def zip_response(folder):
     def gen():
-        pipe = _ZipPipe()
-        with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-            for dp, dirs, files in os.walk(folder):
-                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
-                for f in files:
-                    if f.startswith("."):
-                        continue
-                    full = Path(dp) / f
-                    try:
-                        info = zipfile.ZipInfo.from_file(full, full.relative_to(folder.parent).as_posix())
-                        with full.open("rb") as src, z.open(info, "w", force_zip64=True) as dst:
-                            while chunk := src.read(1 << 20):
-                                dst.write(chunk)
-                                yield pipe.take()
-                    except OSError:
-                        continue
-                    yield pipe.take()
-        yield pipe.take()
+        ZIP_SLOTS.acquire()  # at most 2 zip downloads at once; released even if the download is cancelled
+        try:
+            pipe = _ZipPipe()
+            with zipfile.ZipFile(pipe, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+                for dp, dirs, files in os.walk(folder):
+                    dirs[:] = [d for d in dirs if not d.startswith(".") and d not in HIDDEN]
+                    for f in files:
+                        if f.startswith("."):
+                            continue
+                        full = Path(dp) / f
+                        try:
+                            info = zipfile.ZipInfo.from_file(full, full.relative_to(folder.parent).as_posix())
+                            with full.open("rb") as src, z.open(info, "w", force_zip64=True) as dst:
+                                while chunk := src.read(1 << 20):
+                                    dst.write(chunk)
+                                    yield pipe.take()
+                        except OSError:
+                            continue
+                        yield pipe.take()
+            yield pipe.take()
+        finally:
+            ZIP_SLOTS.release()
     name = quote(folder.name + ".zip")
     return app.response_class(gen(), mimetype="application/zip", headers={
         "Content-Disposition": f"attachment; filename*=UTF-8''{name}", "Cache-Control": "no-store"})
@@ -1193,19 +1263,25 @@ _smart = {}
 def smart(dev):
     """Disk health from SMART (cached 5 min). None if the USB enclosure doesn't pass it through."""
     hit = _smart.get(dev)
-    if hit and time.time() - hit[0] < 300:
+    if hit and time.time() - hit[0] < (60 if hit[1] and hit[1].get("sleeping") else 300):
         return hit[1]
     info = None
     for extra in ([], ["-d", "sat"]):
         try:
-            out = subprocess.run(["sudo", "-n", "smartctl", "-j", "-H", "-A", *extra, f"/dev/{dev}"],
+            # -n standby: if the disk is asleep, leave it asleep instead of spinning it up just to check
+            out = subprocess.run(["sudo", "-n", "smartctl", "-j", "-n", "standby", "-H", "-A", *extra, f"/dev/{dev}"],
                                  capture_output=True, text=True, timeout=20).stdout
             j = json.loads(out)
         except (OSError, ValueError, subprocess.TimeoutExpired):
             continue
+        msgs = " ".join(m.get("string", "") for m in (j.get("smartctl") or {}).get("messages") or [])
+        if "SLEEP" in msgs.upper() or "STANDBY" in msgs.upper():
+            last = (_smart.get(dev) or (0, None))[1] or {}
+            info = {**{k: v for k, v in last.items() if k != "sleeping"}, "sleeping": True}
+            break
         if "smart_status" in j:
             info = {"ok": j["smart_status"].get("passed"), "temp": (j.get("temperature") or {}).get("current"),
-                    "hours": (j.get("power_on_time") or {}).get("hours")}
+                    "hours": (j.get("power_on_time") or {}).get("hours"), "sleeping": False}
             break
     _smart[dev] = (time.time(), info)
     return info
@@ -1244,6 +1320,8 @@ def admin_system():
         mem_total=mem.get("MemTotal", 0), mem_avail=mem.get("MemAvailable", 0),
         uptime=float((read("/proc/uptime", "0").split() or ["0"])[0]),
         services={"smb": active("smbd"), "dlna": active("minidlna")},
+        app_mem=rss_mb(), resting=REST["resting"], freed_mb=REST["freed_mb"],
+        idle_secs=int(time.time() - LAST_ACTIVITY[0]),
         drives=[{**d, "health": smart(d["dev"])} for d in drives()])
 
 
@@ -1568,6 +1646,7 @@ if __name__ == "__main__":
         sys.exit(0)
     init()
     threading.Thread(target=backup_scheduler, daemon=True).start()
+    threading.Thread(target=rest_loop, daemon=True).start()
     from waitress import serve
     serve(app, host="0.0.0.0", port=int(os.environ.get("NAS_PORT", "8080")), threads=16,
           max_request_body_size=64 << 20)

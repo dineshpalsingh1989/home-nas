@@ -235,6 +235,22 @@ assert client("amy", "newpass1").get("/api/me").get_json()["is_admin"]
 assert run_cli("bad name!", "secret9").returncode != 0
 assert run_cli("carl", "123").returncode != 0                        # password too short
 
+# ---- rest mode decisions + fair-share limits ----
+M = 60
+assert nas.rest_action(idle=2 * M, mem_mb=200, busy=False, resting=False) is None        # people still around
+assert nas.rest_action(idle=6 * M, mem_mb=60, busy=False, resting=False) == "trim"       # quiet: give memory back
+assert nas.rest_action(idle=6 * M, mem_mb=60, busy=False, resting=True) is None          # only once
+assert nas.rest_action(idle=31 * M, mem_mb=150, busy=False, resting=True) == "restart"   # long quiet + still big
+assert nas.rest_action(idle=31 * M, mem_mb=48, busy=False, resting=True) is None         # already small: leave it
+assert nas.rest_action(idle=31 * M, mem_mb=150, busy=True, resting=False) is None        # backup/zip running: never
+nas.REST.update(resting=True)
+admin.get("/api/me")
+assert nas.REST["resting"] is False and time.time() - nas.LAST_ACTIVITY[0] < 5         # any visit wakes it
+nas.release_memory()                                                                      # must not crash
+assert nas.ZIP_SLOTS._value == 2 and nas.SEARCH_SLOTS._value == 2                        # all slots returned
+s = admin.get("/api/admin/system").get_json()
+assert s["app_mem"] >= 0 and s["resting"] is False
+
 # ---- updates (the test folder isn't a git checkout, so updating must be refused) ----
 u = admin.get("/api/admin/update?check=1").get_json()
 # "running" isn't checked: these tests themselves run inside an update when the Pi updates itself

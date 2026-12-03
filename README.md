@@ -71,6 +71,8 @@ Your files stay at home. No subscriptions, no third-party cloud.
 | 🪟 | **Windows network drive** | Open it in File Explorer (SMB3), same username & password |
 | 📺 | **Watch on TV** | Smart TVs find it as a DLNA media server |
 | 👥 | **Admin panel** | Users, devices and IPs, sign anyone out, full history |
+| 💤 | **Rest mode** | Quiet for 5 min: gives memory back (about 50 MB measured). Lets the hard disk sleep. Wakes instantly |
+| ⚖️ | **Fair sharing** | Heavy jobs (whole-disk search, zips, thumbnails) take turns, so 20 people at once still get answers in about 0.2 s, with no errors |
 | 🛡️ | **Security** | 2-step codes (Google / Microsoft Authenticator), lockouts, strict CSP |
 | 🌗 | **Looks good everywhere** | Dark mode, works on phones |
 
