@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.4.0 — 2026-12-03
+
+### Added
+- **Rest mode.** When nobody has used the NAS for 5 minutes it hands unused memory back to the Pi. Measured: 125 → 73 MB and 106 → 51 MB after a 20-person burst. If it's still large after 30 quiet minutes, it restarts small; sessions live in the database, so nobody is signed out. The next visit wakes it instantly. The status shows on **Drives & System**.
+- **Fair sharing.** Heavy jobs take turns: at most 2 whole-disk searches and 2 zip downloads at once (thumbnails already 2). Extra requests wait their turn instead of slowing everyone down.
+- **Lets the hard disk sleep.** The health check no longer wakes a sleeping disk, and the Drives page shows **💤 Asleep (saving power)**.
+
+### Measured on a Raspberry Pi 5 (2 GB)
+| People at once | Requests/s | Typical response | Errors |
+|---|---|---|---|
+| 10 | 14 | 48 ms | 0 |
+| 20 | 19–26 | 100–190 ms | 0 |
+
 ## v1.3.4 — 2026-12-02
 
 ### Fixed

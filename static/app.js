@@ -777,9 +777,10 @@ const loadSystem = run(async () => {
           <div class="muted">${size(d.size)} · /dev/${esc(d.dev)}</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
             ${d.speed ? `<span class="badge" style="${usb3 ? "background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)" : "background:color-mix(in srgb,var(--warn) 18%,transparent);color:#b45309"}">${usb3 ? "USB 3" : "USB 2"} · ${d.speed >= 1000 ? d.speed / 1000 + " Gbps" : d.speed + " Mbps"}</span>` : ""}
-            ${h ? `<span class="badge" style="${h.ok ? "background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)" : "background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)"}">${h.ok ? "Health: good" : "Health: FAILING — back up now"}</span>
+            ${h && h.sleeping ? `<span class="badge" style="background:color-mix(in srgb,#6366f1 15%,transparent);color:#6366f1" title="The disk spun down because nobody is using it. It wakes up by itself when needed.">💤 Asleep (saving power)</span>` : ""}
+            ${h && h.ok !== undefined ? `<span class="badge" style="${h.ok ? "background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)" : "background:color-mix(in srgb,var(--danger) 15%,transparent);color:var(--danger)"}">${h.ok ? "Health: good" : "Health: FAILING — back up now"}</span>
               ${h.temp ? `<span class="badge">${h.temp}°C</span>` : ""}${h.hours ? `<span class="badge">Used ${h.hours > 8760 ? (h.hours / 8760).toFixed(1) + " years" : Math.round(h.hours / 24) + " days"}</span>` : ""}`
-            : '<span class="badge" style="background:var(--hover);color:var(--muted)">Health: not reported by this drive</span>'}
+            : h && h.sleeping ? "" : '<span class="badge" style="background:var(--hover);color:var(--muted)">Health: not reported by this drive</span>'}
           </div>
           ${d.speed && !usb3 ? `<p style="margin:10px 0 0;color:#b45309">This drive is in a USB 2 port. Move it to a <b>blue</b> USB 3 port on the Pi for about 3–4× faster transfers.</p>` : ""}
         </div>
@@ -801,6 +802,7 @@ const loadSystem = run(async () => {
       <div class="stat"><span class="muted">Pi temperature</span><b style="${s.temp > 75 ? "color:var(--danger)" : s.temp > 65 ? "color:#b45309" : ""}">${s.temp.toFixed(0)}°C</b></div>
       <div class="stat"><span class="muted">CPU load</span><b>${load}%</b></div>
       <div class="stat"><span class="muted">Memory</span><b>${size(memUsed)}</b><span class="muted" style="font-size:12px">of ${size(s.mem_total)}</span></div>
+      <div class="stat" title="When nobody uses the NAS for 5 minutes it hands unused memory back to the Pi. After 30 quiet minutes it restarts small if needed. It wakes instantly on the next visit."><span class="muted">NAS app</span><b>${s.app_mem} MB</b><span class="muted" style="font-size:12px">${s.resting ? `💤 resting${s.freed_mb ? `, freed ${s.freed_mb} MB` : ""}` : "active"}</span></div>
       <div class="stat"><span class="muted">Running for</span><b>${upFor(s.uptime)}</b></div>
       <div class="stat"><span class="muted">Address</span><b style="font-size:17px">${esc(host)}</b></div>
     </div>
