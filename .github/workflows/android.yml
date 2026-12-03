@@ -52,8 +52,11 @@ jobs:
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk HomeNAS.apk
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$BT/aapt2" dump badging HomeNAS.apk | grep -E "^(package|application-label|sdkVersion|targetSdkVersion|uses-permission)"
-          "$BT/apksigner" verify --print-certs HomeNAS.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+          "$BT/aapt2" dump badging HomeNAS.apk > badging.txt
+          grep -E "^(package|application-label|.*[sS]dkVersion|uses-permission)" badging.txt || true
+          # fails the build if the APK isn't properly signed
+          "$BT/apksigner" verify --verbose --print-certs HomeNAS.apk > verify.txt
+          grep -E "^Verified using|certificate DN|certificate SHA-256" verify.txt || cat verify.txt
           ls -l HomeNAS.apk
 
       - uses: actions/upload-artifact@v4
