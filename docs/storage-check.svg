@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How storage approvals check the disk</title>
+  <desc id="d">Two stacked bars of a 931 GB disk. Now: 336 GB used, 200 GB promised to people but not used yet, 395 GB room to give. After approving Leo's request to go from 50 GB to 200 GB: 336 GB used, 350 GB promised, 245 GB room to give, 150 GB less. An approval is blocked if room to give would drop below zero.</desc>
+  <style>
+    .bg{fill:#ffffff;stroke:#e3e7ef}.t1{fill:#191919}.t2{fill:#666666}.track{fill:#eef1f5}
+    .used{fill:#257de0}.prom{fill:#f47230}.room{fill:#0aac23}.on{fill:#ffffff}
+    @media (prefers-color-scheme: dark){
+      .bg{fill:#191919;stroke:#2c313a}.t1{fill:#efefef}.t2{fill:#9c9c9c}.track{fill:#262a31}
+      .used{fill:#338ced}.prom{fill:#e76624}.room{fill:#0aac23}
+    }
+  </style>
+  <rect x="1" y="1" width="958" height="358" rx="22" class="bg" stroke-width="1.5"/>
+  <text x="36" y="50" font-size="21" font-weight="700" class="t1">How approvals check the disk</text>
+  <text x="36" y="74" font-size="13.5" class="t2">Room to give = free space − space already promised to people but not used yet</text>
+
+  <!-- scale: 931 GB = 680 px starting at x=240 -> 0.7304 px/GB ; 2px gaps between segments -->
+  <!-- bar 1: now -->
+  <text x="36" y="136" font-size="14" font-weight="700" class="t1">Now</text>
+  <text x="36" y="154" font-size="12" class="t2">931 GB disk</text>
+  <rect x="240" y="112" width="245.4" height="46" rx="4" class="used"/>
+  <rect x="487.4" y="112" width="144.1" height="46" rx="4" class="prom"/>
+  <rect x="633.5" y="112" width="286.5" height="46" rx="4" class="track"/>
+  <rect x="633.5" y="154" width="286.5" height="4" rx="2" class="room"/>
+  <g font-size="13" font-weight="700" class="on">
+    <text x="252" y="140">336 GB used</text><text x="499" y="140">200 GB promised</text>
+  </g>
+  <text x="645" y="140" font-size="13" font-weight="700" class="t1">395 GB room to give</text>
+
+  <!-- bar 2: after approving Leo 50 -> 200 GB (+150 GB promised) -->
+  <text x="36" y="226" font-size="14" font-weight="700" class="t1">If you approve</text>
+  <text x="36" y="244" font-size="12" class="t2">Leo: 50 GB → 200 GB</text>
+  <rect x="240" y="202" width="245.4" height="46" rx="4" class="used"/>
+  <rect x="487.4" y="202" width="253.6" height="46" rx="4" class="prom"/>
+  <rect x="743" y="202" width="177" height="46" rx="4" class="track"/>
+  <rect x="743" y="244" width="177" height="4" rx="2" class="room"/>
+  <g font-size="13" font-weight="700" class="on">
+    <text x="252" y="230">336 GB used</text><text x="499" y="230">350 GB promised</text>
+  </g>
+  <text x="755" y="230" font-size="13" font-weight="700" class="t1">245 GB room</text>
+  <!-- change callout -->
+  <path d="M633.5 164 V184 H741" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="4 4"/>
+  <text x="640" y="196" font-size="12" font-weight="700" class="t1">+150 GB promised</text>
+
+  <!-- rule -->
+  <rect x="36" y="276" width="888" height="52" rx="12" class="track"/>
+  <text x="56" y="300" font-size="13.5" class="t1"><tspan font-weight="700">✓ Approve</tspan> while room to give stays above zero.</text>
+  <text x="56" y="319" font-size="13.5" class="t1"><tspan font-weight="700">✗ Blocked</tspan> if it would go below zero, even if the disk looks free today. Everyone's promise counts.</text>
+
+  <!-- legend -->
+  <g font-size="12.5" class="t2">
+    <rect x="600" y="38" width="12" height="12" rx="3" class="used"/><text x="618" y="48">Used</text>
+    <rect x="664" y="38" width="12" height="12" rx="3" class="prom"/><text x="682" y="48">Promised, not used yet</text>
+    <rect x="836" y="38" width="12" height="12" rx="3" class="track"/><rect x="836" y="47" width="12" height="3" rx="1" class="room"/><text x="854" y="48">Room to give</text>
+  </g>
+</svg>

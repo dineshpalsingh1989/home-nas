@@ -13,7 +13,7 @@ Your files stay at home. No subscriptions, no third-party cloud.
 ![platform](https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a)
 ![python](https://img.shields.io/badge/python-3.11-3776ab)
 
-**[Screenshots](#-screenshots) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Test results](#-tested-on-a-real-raspberry-pi-5) · [Install](#-install-one-line) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
+**[Screenshots](#-screenshots) · [Accounts & storage](#-accounts--storage-v15) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Test results](#-tested-on-a-real-raspberry-pi-5) · [Install](#-install-one-line) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -49,6 +49,77 @@ Your files stay at home. No subscriptions, no third-party cloud.
 </p>
 
 <sub>Screenshots use demo data.</sub>
+
+---
+
+## 👤 Accounts & storage <sup>v1.5</sup>
+
+Family members **sign themselves up**, pick their **own password**, and each gets **50 GB** of private space. You stay in control: you approve new people, reset forgotten passwords, and give out extra space only when the disk can really hold it.
+
+<table>
+<tr>
+<td width="33%"><img src="docs/screenshots/login.png" alt="Sign-in page with Create account and Forgot password links"><br><sub><b>Sign in</b> with username <i>or</i> email</sub></td>
+<td width="33%"><img src="docs/screenshots/register.png" alt="Create account form with a live passwords-match check"><br><sub><b>Create account</b>: password typed twice, with a live ✓ match check</sub></td>
+<td width="33%"><img src="docs/screenshots/forgot-password.png" alt="Forgot password form"><br><sub><b>Forgot password</b> asks the admin</sub></td>
+</tr>
+<tr>
+<td><img src="docs/screenshots/temp-password.png" alt="Choose a new password screen after signing in with a temporary password"><br><sub><b>Temporary password</b>: must choose your own before anything else</sub></td>
+<td><img src="docs/screenshots/member-storage.png" alt="Member settings showing 50 GB storage bar and a pending request"><br><sub><b>Your storage</b>: usage bar, and <i>Request more space</i></sub></td>
+<td><img src="docs/screenshots/admin-users.png" alt="Admin users list with storage bars, Limit buttons and approval badges"><br><sub><b>Users</b>: limits, "waiting for approval" and "temp password" badges</sub></td>
+</tr>
+</table>
+
+<p align="center"><img src="docs/screenshots/admin-requests.png" alt="Admin requests page with disk capacity summary and three waiting requests" width="860"><br>
+<sub><b>Admin ➜ Requests</b>: sign-ups, forgotten passwords and storage requests in one place, with the disk's capacity at the top</sub></p>
+
+### 🙋 Joining
+
+```mermaid
+sequenceDiagram
+  actor P as New person
+  participant N as Home NAS
+  actor A as Admin
+  P->>N: Create account (username, email, password ×2)
+  N-->>P: ✓ Created, waiting for approval
+  P->>N: Sign in
+  N-->>P: ⏳ Not approved yet
+  N->>A: 🔴 New request (badge on Admin)
+  A->>N: Approve (only if the disk has room for 50 GB)
+  P->>N: Sign in
+  N-->>P: ✅ Welcome! 50 GB of private space
+```
+
+### 🔑 Forgot password
+
+```mermaid
+flowchart LR
+  F["🤔 Forgot?"] --> R["📨 Request<br/>to admin"]
+  R --> T["🔑 Admin gives a<br/>temporary password"]
+  T --> L["🔓 Sign in<br/>with it"]
+  L --> M["✏️ Choose your<br/>own password"]
+  M --> D["✅ Back in"]
+```
+
+The page gives the same answer whether the name exists or not, so nobody can use it to guess accounts. Until a new password is chosen, everything else is locked.
+
+### 💾 Asking for more space
+
+<p align="center"><img src="docs/storage-check.svg" alt="Stacked bars: now 336 GB used, 200 GB promised, 395 GB room; after approving Leo's 200 GB, 350 GB promised and 245 GB room" width="860"></p>
+
+```mermaid
+flowchart LR
+  U["🙋 Member: 'I need 200 GB'"] --> Q["⏳ Request waits<br/>for the admin"]
+  Q --> C{"Room to give<br/>stays above 0?"}
+  C -- yes --> OK["✅ Approve: new limit 200 GB"]
+  C -- no --> NO["⛔ Approve button is disabled<br/>free up space, lower a limit,<br/>or add a bigger disk"]
+```
+
+| Who | Default limit | What counts |
+|---|---|---|
+| Member | **50 GB** (admin can change it, or approve a request) | Files in their **My Files** |
+| Admin | No limit | — |
+
+Shared and Trash don't count toward anyone's limit. Sign-up can be set to **needs approval** (default), **anyone**, or **off** in Settings.
 
 ---
 
