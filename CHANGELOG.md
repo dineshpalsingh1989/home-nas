@@ -11,7 +11,9 @@
 | People at once | Requests/s | Typical response | Errors |
 |---|---|---|---|
 | 10 | 14 | 48 ms | 0 |
-| 20 | 19–26 | 100–190 ms | 0 |
+| 20 | 15–26 | 101–296 ms | 0 |
+
+Full results, method and charts: see **Tested on a real Raspberry Pi 5** in the README. Reproduce with `tools/loadtest.py`.
 
 ## v1.3.4 — 2026-12-02
 
