@@ -13,7 +13,7 @@ Your files stay at home. No subscriptions, no third-party cloud.
 ![platform](https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a)
 ![python](https://img.shields.io/badge/python-3.11-3776ab)
 
-**[Screenshots](#-screenshots) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Install](#-install) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
+**[Screenshots](#-screenshots) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Test results](#-tested-on-a-real-raspberry-pi-5) · [Install](#-install-one-line) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -72,7 +72,7 @@ Your files stay at home. No subscriptions, no third-party cloud.
 | 📺 | **Watch on TV** | Smart TVs find it as a DLNA media server |
 | 👥 | **Admin panel** | Users, devices and IPs, sign anyone out, full history |
 | 💤 | **Rest mode** | Quiet for 5 min: gives memory back (about 50 MB measured). Lets the hard disk sleep. Wakes instantly |
-| ⚖️ | **Fair sharing** | Heavy jobs (whole-disk search, zips, thumbnails) take turns, so 20 people at once still get answers in about 0.2 s, with no errors |
+| ⚖️ | **Fair sharing** | Heavy jobs (whole-disk search, zips, thumbnails) take turns, so 20 people at once still get answers in 0.1–0.3 s, with no errors ([test results](#-tested-on-a-real-raspberry-pi-5)) |
 | 🛡️ | **Security** | 2-step codes (Google / Microsoft Authenticator), lockouts, strict CSP |
 | 🌗 | **Looks good everywhere** | Dark mode, works on phones |
 
@@ -148,6 +148,101 @@ sequenceDiagram
   N-->>B: session cookie (HttpOnly, SameSite=Strict)
   N->>N: sync Samba password · log "login"
 ```
+
+---
+
+## 📊 Tested on a real Raspberry Pi 5
+
+<p align="center"><img src="docs/load-test.svg" alt="Cartoon Pi surrounded by 20 people. Results: 0 errors in 7 runs, 0.1–0.3 s per click with 20 people, 48 ms with 10" width="860"></p>
+
+### How we tested
+
+We didn't use a benchmark program. We sent **real clicks**, the same requests the website makes, from another PC over Wi-Fi to a **separate test copy** of the NAS on the Pi. The real NAS and its disk weren't touched.
+
+```mermaid
+flowchart LR
+  subgraph pc["💻 Another PC (on Wi-Fi)"]
+    sim["🤖 5 / 10 / 20 simulated people<br/>each clicks every 0.2–1 s"]
+  end
+  subgraph pi["🍓 Raspberry Pi 5 · 2 GB"]
+    test["🧪 Test copy of Home NAS<br/>port 8099 · demo data"]
+    real["🏠 Real NAS<br/>(not touched)"]
+  end
+  data[("📁 Demo files<br/>40 phone-size photos (3000×2000)<br/>200 documents")]
+  sim -- "45% browse folders<br/>35% photo thumbnails<br/>15% open a file<br/>5% search" --> test
+  test --> data
+```
+
+### Results: every run, nothing hidden
+
+| Run | People at once | Photo thumbnails | Clicks / s | Typical click | Slowest 5% | Errors |
+|---|---|---|---|---|---|---|
+| 1 | 5 | made fresh | 5.7 | 149 ms | 0.8 s | **0** |
+| 2 | 10 | already made | 14.1 | **48 ms** | 0.4 s | **0** |
+| 3 | 20 | already made | 19.4 | 188 ms | 2.1 s | **0** |
+| 4 | 20 | already made | 26.1 | 101 ms | 0.6 s | **0** |
+| 5 | 20 | already made | 20.7 | 152 ms | 1.4 s | **0** |
+| 6 | 20 | made fresh | 15.2 | 296 ms | 3.6 s | **0** |
+| 7 | 20 | made fresh | 23.1 | 174 ms | 0.9 s | **0** |
+
+**What this means:** a family of 2–10 people won't notice any wait. Even 20 people clicking at the same time get answers in a fraction of a second. The slowest moments are when **brand-new photos** are being turned into thumbnails for the first time; after that they're cached and instant.
+
+### 💤 Rest mode: memory before and after
+
+<p align="center"><img src="docs/rest-mode.svg" alt="Cartoon of the Pi asleep in a nightcap. Chart: test 1, 125 MB busy to 73 MB rested; test 2, 106 MB busy to 51 MB rested; a fresh start is about 42 MB" width="860"></p>
+
+| | Busy (20 people) | After resting | Given back |
+|---|---|---|---|
+| Test 1 | 125 MB | 73 MB | **−52 MB** |
+| Test 2 | 106 MB | 51 MB | **−55 MB** |
+| Idle, nobody around | — | 37–42 MB | — |
+
+Memory only grows while **new photo thumbnails** are made. With thumbnails already made, 20 people at once stayed at about **44 MB**. On a 2 GB Pi the NAS never comes close to running out.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  state "⚡ Active" as Active
+  state "💤 Resting" as Resting
+  state "🔄 Fresh start" as FreshStart
+  [*] --> Active
+  Active --> Resting: nobody for 5 min, gives memory back
+  Resting --> Active: next click, instant
+  Resting --> FreshStart: nobody for 30 min and still over 64 MB
+  FreshStart --> Active: back in a few seconds at about 42 MB, nobody signed out
+  note right of Resting
+    The hard disk sleeps on its own,
+    and the NAS never wakes it
+    just to check on it
+  end note
+```
+
+### ⚖️ Fair sharing: why one person can't slow everyone down
+
+```mermaid
+flowchart LR
+  A["👩 browsing"] --> W["🌐 NAS<br/>16 workers"]
+  B["👨 searching the whole disk"] --> S{{"🔍 2 search slots"}}
+  C["🧒 downloading a big zip"] --> Z{{"🗜️ 2 zip slots"}}
+  D["👵 opening new photos"] --> T{{"🖼️ 2 thumbnail slots"}}
+  S --> W
+  Z --> W
+  T --> W
+  W --> R["⚡ normal clicks stay fast"]
+```
+
+Heavy jobs wait their turn in their own small lane, so browsing and opening files stay quick for everyone else.
+
+### 🧪 Run the test on your own NAS
+
+```bash
+# make a member account in Admin (no 2-step), then from any PC with Python 3:
+python3 tools/loadtest.py --url http://<pi-address> --user tester 5 10 20
+```
+
+It only reads (never changes or deletes anything) and prints the same table as above.
+
+<sub>Fine print: one test PC on 2.4 GHz Wi-Fi sent all the clicks, so "open file" times include that Wi-Fi link. On the real NAS the photos live on a USB hard disk, while the test copy used the SD card. Rest-mode timers were shortened for the test (5 and 30 minutes on the real NAS).</sub>
 
 ---
 
@@ -314,6 +409,7 @@ nas.service         systemd unit (waits for the disk to be mounted)
 get.sh              one-line installer: asks for disk + admin, then runs install.sh
 install.sh          sets everything up, picks a free port (safe to run again)
 update.sh           update from GitHub, with automatic roll-back
+tools/loadtest.py   simulate several people at once and measure speed (read-only)
 ```
 
 **Files on the disk**
