@@ -125,22 +125,78 @@ function ask({title, text = "", fields = [], ok = "OK", danger = false}) {
 }
 
 // ---------- state ----------
-const S = {me: null, view: "files", root: "home", path: "", items: [], sel: new Set(), sort: ["name", 1], search: null, adminTab: "users"};
+const S = {me: null, view: "files", root: "home", path: "", items: [], sel: new Set(), sort: ["name", 1], search: null, adminTab: "requests"};
+// temporary passwords: easy to read out loud (no 0/O, 1/l/I)
+function tempPassword() {
+  const abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789", r = crypto.getRandomValues(new Uint32Array(10));
+  return [...r].map(n => abc[n % abc.length]).join("");
+}
+async function giveTempPassword(name, send) {
+  const v = await ask({title: `Temporary password for ${name}`, text: "They sign in with it once, then must choose their own. Tell them in person or by phone.",
+    fields: [{id: "pw", label: "Temporary password", value: tempPassword()}], ok: "Set password"});
+  if (!v) return false;
+  await send(v.pw);
+  await ask({title: "Tell them this password", text: `${name} can now sign in with: ${v.pw}. They'll be asked to choose a new one straight away.`, ok: "Done"});
+  return true;
+}
 const rootName = r => (S.me && S.me.root_names[r]) || ({home: "My Files", shared: "Shared", disk: "Hard Disk"})[r] || "USB drive (not connected)";
 const rootIcon = r => ({home: "home", shared: "users", disk: "disk"})[r] || "usb";
 const speed = bps => bps >= 1048576 ? (bps / 1048576).toFixed(1) + " MB/s" : Math.round(bps / 1024) + " KB/s";
 function eta(s) { if (!isFinite(s) || s <= 0) return ""; if (s < 60) return Math.ceil(s) + " s left"; if (s < 3600) return Math.ceil(s / 60) + " min left"; return (s / 3600).toFixed(1) + " h left"; }
 
 // ---------- login ----------
+function loginCard(id) {  // show one of: loginForm, regForm, forgotForm, mustForm
+  for (const c of ["loginForm", "regForm", "forgotForm", "mustForm"]) $("#" + c).classList.toggle("hidden", c !== id);
+  const first = $("#" + id).querySelector("input"); if (first) first.focus();
+}
 async function showLogin() {
   $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
   const info = await fetch("/api/info").then(r => r.json()).catch(() => ({}));
   $("#loginTitle").textContent = info.site_name || "Home NAS"; document.title = info.site_name || "Home NAS";
   $("#loginLogo").innerHTML = `<span style="color:#fff">${ic("disk", 24)}</span>`;
-  $("#lu").focus();
+  $("#toReg").classList.toggle("hidden", info.register === "off");
+  $("#regForm p").textContent = info.register === "open" ? "Make an account to get your own private storage." : "An admin approves new accounts before you can sign in.";
+  loginCard("loginForm");
 }
+$("#toReg").onclick = () => { $("#regErr").textContent = ""; loginCard("regForm"); };
+$("#toForgot").onclick = () => { $("#forgotErr").textContent = ""; $("#fu").value = $("#lu").value; loginCard("forgotForm"); };
+document.querySelectorAll("[data-back]").forEach(b => b.onclick = () => loginCard("loginForm"));
+// live "passwords match" hint
+const matchHint = () => {
+  const a = $("#rp").value, b = $("#rp2").value, el = $("#rpMatch");
+  el.textContent = !b ? "" : a === b ? "✓ Passwords match" : "✗ Passwords don't match yet";
+  el.style.color = !b ? "" : a === b ? "var(--ok)" : "var(--danger)";
+};
+$("#rp").oninput = $("#rp2").oninput = matchHint;
+$("#regForm").addEventListener("submit", async e => {
+  e.preventDefault(); const err = $("#regErr"); err.className = "err"; err.textContent = "";
+  if ($("#rp").value !== $("#rp2").value) { err.textContent = "The two passwords don't match"; return; }
+  try {
+    const r = await api("/api/register", {body: {username: $("#ru").value, email: $("#re").value, password: $("#rp").value, password2: $("#rp2").value}});
+    $("#lu").value = $("#ru").value; $("#regForm").reset(); matchHint();
+    loginCard("loginForm");
+    const msg = $("#loginErr"); msg.className = "err ok-msg";
+    msg.textContent = r.pending ? "Account created ✓ An admin needs to approve it before you can sign in." : "Account created ✓ You can sign in now.";
+  } catch (x) { err.textContent = x.message; }
+});
+$("#forgotForm").addEventListener("submit", async e => {
+  e.preventDefault(); const err = $("#forgotErr");
+  try {
+    await api("/api/forgot", {body: {login: $("#fu").value}});
+    err.className = "err ok-msg";
+    err.textContent = "Done ✓ The admin has been asked. They'll give you a temporary password.";
+  } catch (x) { err.className = "err"; err.textContent = x.message; }
+});
+$("#mustForm").addEventListener("submit", async e => {
+  e.preventDefault(); const err = $("#mustErr"); err.textContent = "";
+  if ($("#mp1").value !== $("#mp2").value) { err.textContent = "The new passwords don't match"; return; }
+  try {
+    await api("/api/password", {body: {old: $("#mp0").value, new: $("#mp1").value}});
+    $("#mustForm").reset(); toast("Password saved ✓"); start();
+  } catch (x) { err.textContent = x.message; }
+});
 $("#loginForm").addEventListener("submit", async e => {
-  e.preventDefault(); $("#loginErr").textContent = "";
+  e.preventDefault(); $("#loginErr").textContent = ""; $("#loginErr").className = "err";
   const needCode = !$("#codeRow").classList.contains("hidden");
   try {
     await api("/api/login", {body: {username: $("#lu").value, password: $("#lp").value, ...(needCode ? {code: $("#lc").value} : {})}});
@@ -153,6 +209,10 @@ $("#loginForm").addEventListener("submit", async e => {
 
 async function start() {
   try { S.me = await api("/api/me"); } catch { return; }
+  if (S.me.must_change) {  // temporary password: nothing else works until they choose their own
+    $("#app").classList.add("hidden"); $("#login").classList.remove("hidden");
+    return loginCard("mustForm");
+  }
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
   document.title = S.me.site_name;
   $("#brandName").textContent = S.me.site_name;
@@ -160,9 +220,17 @@ async function start() {
   $("#meName").textContent = S.me.username;
   $("#meRole").textContent = S.me.is_admin ? "Administrator" : "Member";
   $("#meAvatar").textContent = S.me.username[0].toUpperCase(); $("#meAvatar").style = avatar(S.me.username);
-  const d = S.me.disk, pct = Math.round(d.used / d.total * 100);
-  $("#storage").innerHTML = `<div style="display:flex;justify-content:space-between"><span>Storage</span><span>${pct}%</span></div><div class="bar"><i style="width:${pct}%;${pct > 90 ? "background:var(--danger)" : ""}"></i></div>${size(d.free)} free of ${size(d.total)}`;
+  renderStorage();
   go("files", "home", "");
+}
+// sidebar: your own allowance if you have one, otherwise the whole disk
+function renderStorage() {
+  const d = S.me.disk, q = S.me.quota;
+  const used = q ? S.me.used : d.used, total = q || d.total, pct = Math.min(100, Math.round(used / total * 100));
+  $("#storage").innerHTML = `<div style="display:flex;justify-content:space-between"><span>${q ? "Your storage" : "Disk"}</span><span>${pct}%</span></div>
+    <div class="bar"><i style="width:${pct}%;${pct > 90 ? "background:var(--danger)" : pct > 75 ? "background:var(--warn)" : ""}"></i></div>
+    ${size(used)} of ${size(total)}${q ? ` · <button class="linkbtn" id="moreSpace" style="font-size:12.5px">Get more</button>` : ` · ${size(d.free)} free`}`;
+  const m = $("#moreSpace"); if (m) m.onclick = () => go("settings", S.root, "");
 }
 
 // ---------- navigation ----------
@@ -173,7 +241,7 @@ function renderNav() {
   items.push({id: "settings", label: "Settings", icon: "gear"});
   const cur = S.view === "files" ? "files:" + S.root : S.view;
   $("#nav").innerHTML = items.map(i => i.sep ? '<div class="nav-sep"></div>' :
-    `<button class="nav ${i.id === cur ? "active" : ""}" data-nav="${i.id}">${ic(i.icon)}${esc(i.label)}</button>`).join("");
+    `<button class="nav ${i.id === cur ? "active" : ""}" data-nav="${i.id}">${ic(i.icon)}${esc(i.label)}${i.id === "admin" && S.me.open_requests ? `<span class="count" title="Requests waiting for you">${S.me.open_requests}</span>` : ""}</button>`).join("");
 }
 $("#nav").addEventListener("click", e => {
   const b = e.target.closest("[data-nav]"); if (!b) return;
@@ -647,10 +715,45 @@ $("#view").addEventListener("click", run(async e => {
 const loadAdmin = run(async () => {
   $("#crumbs").innerHTML = `<button>Admin</button>`;
   const tab = S.adminTab;
-  const tabs = `<div class="tabs">${[["users", "Users"], ["online", "Live activity"], ["log", "History"]].map(([k, l]) =>
+  const tabs = `<div class="tabs">${[["requests", "Requests" + (S.me.open_requests ? ` (${S.me.open_requests})` : "")], ["users", "Users"], ["online", "Live activity"], ["log", "History"]].map(([k, l]) =>
     `<button class="tab ${k === tab ? "active" : ""}" data-tab="${k}">${l}</button>`).join("")}</div>`;
   let body = "";
-  if (tab === "users") {
+  if (tab === "requests") {
+    const {items, capacity: c} = await api("/api/admin/requests");
+    const open = items.filter(r => r.status === "open"), done = items.filter(r => r.status !== "open");
+    S.me.open_requests = open.length; renderNav();
+    const kindTxt = {signup: "🙋 Wants to join", reset: "🔑 Forgot password", storage: "💾 Wants more space"};
+    const row = r => {
+      const who = `<b>${esc(r.username || "(deleted)")}</b>${r.email ? `<div class="muted" style="font-size:12px">${esc(r.email)}</div>` : ""}`;
+      let what = kindTxt[r.kind] || r.kind, acts = "";
+      if (r.kind === "storage") {
+        // how this approval changes the disk's promises: only space not used yet counts
+        const extra = Math.max(0, r.amount - r.usage) - Math.max(0, (r.quota || 0) - r.usage), after = c.room - extra;
+        what += `<div style="margin-top:4px">${size(r.usage)} used of ${size(r.quota || 0)} → asks for <b>${size(r.amount)}</b></div>`
+          + (r.note ? `<div class="muted" style="font-size:12.5px">“${esc(r.note)}”</div>` : "")
+          + `<div style="font-size:12.5px;margin-top:4px;color:${after < 0 ? "var(--danger)" : "var(--ok)"}">${after < 0 ? `✗ Not enough disk space (${size(-after)} short)` : `✓ Fits. ${size(after)} would still be free to give`}</div>`;
+        acts = `<button class="btn sm primary" data-req="${r.id}" data-act="approve" data-amount="${Math.round(r.amount / 1073741824)}" ${after < 0 ? "disabled" : ""}>Approve</button>`;
+      } else if (r.kind === "signup") {
+        what += `<div class="muted" style="font-size:12.5px">Gets ${size(r.amount || 0)} of storage · asked ${when(r.created)}</div>`;
+        acts = `<button class="btn sm primary" data-req="${r.id}" data-act="approve" ${c.room < 0 ? "disabled" : ""}>Approve</button>`;
+      } else {
+        what += `<div class="muted" style="font-size:12.5px">Asked ${when(r.created)}. Set a temporary password and tell them in person.</div>`;
+        acts = `<button class="btn sm primary" data-req="${r.id}" data-act="reset" data-name="${esc(r.username)}">Set temporary password</button>`;
+      }
+      return `<tr><td>${who}</td><td style="white-space:normal">${what}</td><td><div class="row-actions" style="opacity:1">${acts}
+        <button class="btn sm danger" data-req="${r.id}" data-act="deny">${r.kind === "signup" ? "Reject" : "Deny"}</button></div></td></tr>`;
+    };
+    body = `<div class="stats">
+      <div class="stat"><span class="muted">Disk size</span><b>${size(c.total)}</b></div>
+      <div class="stat"><span class="muted">Free now</span><b>${size(c.free)}</b></div>
+      <div class="stat" title="Space people are allowed to use but haven't used yet"><span class="muted">Promised, not used yet</span><b>${size(c.promised)}</b></div>
+      <div class="stat" title="Free space minus what's already promised: what you can still give out"><span class="muted">Room to give</span><b style="color:${c.room < 0 ? "var(--danger)" : "var(--ok)"}">${size(Math.max(0, c.room))}</b></div>
+      <div class="stat"><span class="muted">People</span><b>${c.people}</b></div></div>
+    ${open.length ? `<div class="files"><table><thead><tr><th style="width:24%">Who</th><th>Request</th><th style="width:300px"></th></tr></thead><tbody>${open.map(row).join("")}</tbody></table></div>`
+      : `<div class="empty">${ic("shield", 48)}<h3>No requests waiting</h3><p>Sign-ups, forgotten passwords and storage requests show up here.</p></div>`}
+    ${done.length ? `<h3 style="margin:22px 0 10px">Recently handled</h3><div class="files"><table><tbody>${done.map(r => `<tr><td><b>${esc(r.username || "(deleted)")}</b></td><td>${kindTxt[r.kind] || r.kind}${r.kind === "storage" ? " · " + size(r.amount) : ""}</td>
+      <td><span class="badge" style="${r.status === "denied" ? "background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)" : ""}">${r.status}</span></td><td class="muted">${esc(r.decided_by || "")} · ${when(r.decided)}</td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  } else if (tab === "users") {
     const {users, failed_24h} = await api("/api/admin/users");
     const online = users.filter(u => u.online).length, used = users.reduce((a, u) => a + u.usage, 0);
     body = `<div class="stats">
@@ -668,11 +771,12 @@ const loadAdmin = run(async () => {
     <div class="files"><table><thead><tr><th>User</th><th>Status</th><th class="hide-m">Last sign-in</th><th class="right hide-m">Storage</th><th style="width:240px"></th></tr></thead>
     <tbody>${users.map(u => `<tr>
       <td><div class="name" style="cursor:default"><span class="avatar" style="${avatar(u.username)};width:28px;height:28px;font-size:13px">${esc(u.username[0].toUpperCase())}</span>
-        <span><b>${esc(u.username)}</b> ${u.is_admin ? '<span class="badge">Admin</span>' : ""} ${u.tfa ? '<span class="badge" style="background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)">2-step</span>' : ""} ${u.username === S.me.username ? '<span class="muted">(you)</span>' : ""}</span></div></td>
+        <span><b>${esc(u.username)}</b> ${u.status === "pending" ? '<span class="badge" style="background:color-mix(in srgb,var(--warn) 20%,transparent);color:#b45309">Waiting for approval</span>' : ""} ${u.must_change ? '<span class="badge" title="Signed in with a temporary password, must choose a new one">Temp password</span>' : ""} ${u.is_admin ? '<span class="badge">Admin</span>' : ""} ${u.tfa ? '<span class="badge" style="background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)">2-step</span>' : ""} ${u.username === S.me.username ? '<span class="muted">(you)</span>' : ""}</span></div></td>
       <td><span class="dot ${u.online ? "on" : ""}"></span>${u.online ? "Online" : u.last_seen ? "Seen " + when(u.last_seen) : "Never"}</td>
       <td class="muted hide-m" title="${esc(fullDate(u.last_login))}">${when(u.last_login)}</td>
-      <td class="muted right hide-m">${size(u.usage)}</td>
+      <td class="right hide-m">${u.quota ? `<div>${size(u.usage)} <span class="muted">of ${size(u.quota)}</span></div><div class="bar" style="margin:4px 0 0 auto;width:110px"><i style="width:${Math.min(100, u.usage / u.quota * 100)}%;${u.usage / u.quota > .9 ? "background:var(--danger)" : ""}"></i></div>` : `${size(u.usage)} <span class="muted">· no limit</span>`}</td>
       <td><div class="row-actions" style="opacity:1">
+        <button class="btn sm" data-u="quota" data-id="${u.id}" data-name="${esc(u.username)}" data-quota="${u.quota ? Math.round(u.quota / 1073741824) : 0}">Limit</button>
         <button class="btn sm" data-u="pw" data-id="${u.id}" data-name="${esc(u.username)}">Reset password</button>
         ${u.tfa ? `<button class="btn sm" data-u="tfa" data-id="${u.id}" data-name="${esc(u.username)}" title="Use if they lost their phone">Reset 2-step</button>` : ""}
         ${u.username === S.me.username ? "" : `<button class="btn sm" data-u="role" data-id="${u.id}" data-admin="${u.is_admin}">${u.is_admin ? "Remove admin" : "Make admin"}</button>
@@ -722,11 +826,26 @@ $("#view").addEventListener("click", run(async e => {
   const tb = t.closest("[data-tab]"); if (tb) { S.adminTab = tb.dataset.tab; return loadAdmin(); }
   const k = t.closest("[data-kick]");
   if (k) { await api("/api/admin/sessions/" + k.dataset.kick, {method: "DELETE"}); toast("Signed out"); return loadAdmin(); }
+  const rq = t.closest("[data-req]");
+  if (rq) {
+    const url = "/api/admin/requests/" + rq.dataset.req, act = rq.dataset.act;
+    if (act === "reset") {
+      if (await giveTempPassword(rq.dataset.name, pw => api(url, {body: {action: "approve", password: pw}}))) toast("Temporary password set");
+    } else if (act === "approve") {
+      await api(url, {body: {action: "approve", ...(rq.dataset.amount ? {amount_gb: +rq.dataset.amount} : {})}}); toast("Approved ✓");
+    } else if (await ask({title: "Deny this request?", ok: "Deny", danger: true})) {
+      await api(url, {body: {action: "deny"}}); toast("Denied");
+    }
+    return loadAdmin();
+  }
   const b = t.closest("[data-u]"); if (!b) return;
   const id = b.dataset.id;
   if (b.dataset.u === "pw") {
-    const v = await ask({title: "Reset password for " + b.dataset.name, text: "They will be signed out everywhere.", fields: [{id: "pw", label: "New password (min 6)", type: "password"}], ok: "Reset"});
-    if (v) { await api("/api/admin/users/" + id, {body: {password: v.pw}}); toast("Password reset"); }
+    if (await giveTempPassword(b.dataset.name, pw => api("/api/admin/users/" + id, {body: {password: pw}}))) { toast("Temporary password set"); loadAdmin(); }
+  } else if (b.dataset.u === "quota") {
+    const v = await ask({title: `Storage limit for ${b.dataset.name}`, text: "Only what's free on the disk (and not already promised to others) can be given.",
+      fields: [{id: "q", label: "Limit", type: "select", value: b.dataset.quota, options: [["0", "No limit"], ...[...new Set([10, 25, 50, 100, 200, 300, 500, 1000, +b.dataset.quota])].filter(Boolean).sort((x, y) => x - y).map(n => [String(n), n + " GB"])]}], ok: "Save"});
+    if (v) { await api("/api/admin/users/" + id, {body: {quota_gb: +v.q || null}}); toast("Limit saved"); loadAdmin(); }
   } else if (b.dataset.u === "tfa") {
     if (await ask({title: `Reset 2-step for “${b.dataset.name}”?`, text: "They can then sign in with just their password and set it up again.", ok: "Reset"})) {
       await api("/api/admin/users/" + id, {body: {reset_2fa: true}}); toast("2-step reset"); loadAdmin();
@@ -751,7 +870,11 @@ $("#view").addEventListener("submit", run(async e => {
     e.target.reset(); toast("Password changed — other devices were signed out");
   } else if (e.target.id === "siteForm") {
     e.preventDefault();
-    await api("/api/admin/settings", {body: {site_name: $("#sn").value}}); toast("Saved"); start();
+    await api("/api/admin/settings", {body: {site_name: $("#sn").value, register_mode: $("#regMode").value}}); toast("Saved"); start();
+  } else if (e.target.id === "askForm") {
+    e.preventDefault();
+    await api("/api/requests", {body: {amount_gb: +$("#askAmt").value, note: $("#askNote").value}});
+    toast("Request sent to the admin"); loadQuota();
   }
 }));
 $("#view").addEventListener("change", e => { if (e.target.id === "logUser") { S.logUser = e.target.value; loadAdmin(); } });
@@ -943,8 +1066,13 @@ function renderSettings() {
         <div><label for="pw2">New password</label><input type="password" id="pw2" autocomplete="new-password" required minlength="6"></div>
         <div><label for="pw3">Repeat new password</label><input type="password" id="pw3" autocomplete="new-password" required minlength="6"></div>
         <button class="btn primary">Change password</button></form></div>
-    ${S.me.is_admin ? `<div class="panel"><h3>NAS name</h3><p class="sub">Shown on the sign-in page and in the sidebar.</p>
+    <div class="panel"><h3>${ic("disk", 18)} Your storage</h3><div id="quotaBox" class="muted">Loading…</div></div>
+    ${S.me.is_admin ? `<div class="panel"><h3>NAS name &amp; sign-up</h3><p class="sub">The name shows on the sign-in page and in the sidebar.</p>
       <form id="siteForm" class="form-row"><div><label for="sn">Name</label><input type="text" id="sn" value="${esc(S.me.site_name)}" maxlength="40" required></div>
+      <div><label for="regMode">Who can create an account</label><select id="regMode">
+        <option value="approval">Anyone, but an admin must approve (recommended)</option>
+        <option value="open">Anyone, no approval</option>
+        <option value="off">Nobody, admins add people</option></select></div>
       <button class="btn primary">Save</button></form></div>` : ""}
     <div class="panel"><h3>${ic("shield", 18)} 2-step verification</h3><div id="tfaBox"></div></div>
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("refresh", 18)} Updates</h3><div id="updBox" class="muted">Loading…</div></div>` : ""}
@@ -953,8 +1081,34 @@ function renderSettings() {
       <code style="font-size:15px">${esc(location.origin)}</code></div>
   </div>`;
   renderTfa();
-  if (S.me.is_admin) { loadBackup(); loadUpdates(false); }
+  loadQuota();
+  if (S.me.is_admin) {
+    loadBackup(); loadUpdates(false);
+    fetch("/api/info").then(r => r.json()).then(i => { const s = $("#regMode"); if (s) s.value = i.register || "approval"; });
+  }
 }
+
+// ---------- your storage + asking for more ----------
+const loadQuota = run(async () => {
+  const box = $("#quotaBox"); if (!box) return;
+  S.me = await api("/api/me"); renderStorage();
+  const q = S.me.quota;
+  if (!q) { box.className = ""; box.innerHTML = `<p style="margin:0">You have <b>no limit</b>. You're using ${size(S.me.used)} in My Files.</p>`; return; }
+  const {items} = await api("/api/requests");
+  const waiting = items.find(r => r.status === "open"), pct = Math.min(100, Math.round(S.me.used / q * 100));
+  const tiers = [100, 200, 300, 500, 1000].filter(n => n * 1073741824 > q);
+  box.className = "";
+  box.innerHTML = `<div style="display:flex;justify-content:space-between"><span><b>${size(S.me.used)}</b> used of ${size(q)}</span><span class="muted">${size(Math.max(0, q - S.me.used))} left</span></div>
+    <div class="bar" style="height:10px"><i style="width:${pct}%;${pct > 90 ? "background:var(--danger)" : pct > 75 ? "background:var(--warn)" : ""}"></i></div>
+    <p class="muted" style="font-size:12.5px;margin:6px 0 14px">Counts what's in your My Files. Shared and Trash don't count.</p>
+    ${waiting ? `<p style="margin:0">⏳ You asked for <b>${size(waiting.amount)}</b> ${when(waiting.created)}. Waiting for the admin.</p>`
+      : tiers.length ? `<form id="askForm" class="form-row">
+        <div style="max-width:200px"><label for="askAmt">Ask for</label><select id="askAmt">${tiers.map(n => `<option value="${n}">${n} GB</option>`).join("")}</select></div>
+        <div><label for="askNote">Why? (optional)</label><input type="text" id="askNote" maxlength="300" placeholder="e.g. phone photo backup"></div>
+        <button class="btn primary">Request more space</button></form>
+        <p class="muted" style="font-size:12.5px;margin:8px 0 0">An admin approves it if the disk has room for everyone.</p>` : ""}
+    ${items.filter(r => r.status !== "open").slice(0, 3).map(r => `<p class="muted" style="font-size:12.5px;margin:8px 0 0">${r.status === "approved" ? "✅" : "❌"} ${size(r.amount)} request ${r.status} ${when(r.decided)}</p>`).join("")}`;
+});
 
 // ---------- updates from GitHub ----------
 async function loadUpdates(check) {

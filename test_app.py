@@ -10,8 +10,16 @@ os.environ["NAS_DB"] = str(tmp / "nas.db")
 (tmp / "disk" / "old-file.txt").write_text("existing data")
 
 import app as nas  # noqa: E402
+import collections  # noqa: E402
+import shutil as _shutil  # noqa: E402
 
 nas.HERE = tmp  # keep admin-password.txt out of the source folder
+# Pretend the NAS disk is 2 TB with 1.5 TB free, so storage promises don't depend on the test machine's disk.
+GB = 1024 ** 3
+FAKE = {"free": 1500 * GB}
+_real_du = _shutil.disk_usage
+_shutil.disk_usage = lambda p: (collections.namedtuple("du", "total used free")(2000 * GB, 2000 * GB - FAKE["free"], FAKE["free"])
+                                if Path(p) == Path(os.environ["NAS_DISK"]) else _real_du(p))
 nas.init()
 ADMIN_PW = (tmp / "admin-password.txt").read_text().strip()
 H = {"X-NAS": "1"}
@@ -257,5 +265,85 @@ u = admin.get("/api/admin/update?check=1").get_json()
 assert u["current"] and u["is_git"] is False and isinstance(u["running"], bool)
 assert admin.post("/api/admin/update", json={}, headers=H).status_code == 400
 assert c.get("/api/admin/update").status_code == 403  # c = bob, a member (amy was just made admin)
+
+# ---- sign-up (needs admin approval by default) ----
+nas._fails.clear()
+anon = nas.app.test_client()
+reg = lambda **kw: anon.post("/api/register", json={"username": "newbie", "email": "new@home.lan", "password": "longpass1",
+                                                     "password2": "longpass1", **kw}, headers=H)
+assert reg(password2="different1").status_code == 400                     # passwords must match
+assert reg(password="short", password2="short").status_code == 400        # at least 8
+assert reg(email="not-an-email").status_code == 400
+r = reg()
+assert r.status_code == 200 and r.get_json()["pending"] is True
+assert reg().status_code == 409                                           # username taken
+assert reg(username="other").status_code == 409                           # email taken
+nas._fails.clear()
+r = anon.post("/api/login", json={"username": "newbie", "password": "longpass1"}, headers=H)
+assert r.status_code == 403 and "approve" in r.get_json()["error"]       # not before approval
+admin = client("boss", "secret9")                                          # (amy changed it; boss is an admin)
+reqs = admin.get("/api/admin/requests").get_json()
+signup = next(x for x in reqs["items"] if x["kind"] == "signup" and x["username"] == "newbie")
+assert reqs["capacity"]["room"] > 0
+assert admin.post(f"/api/admin/requests/{signup['id']}", json={"action": "approve"}, headers=H).status_code == 200
+newbie = client("new@home.lan", "longpass1")                              # sign in with the email
+me = newbie.get("/api/me").get_json()
+assert me["username"] == "newbie" and me["quota"] == 50 * GB and not me["is_admin"]
+
+# sign-up can be switched off, or made open
+admin.post("/api/admin/settings", json={"register_mode": "off"}, headers=H)
+assert anon.post("/api/register", json={"username": "x1", "password": "longpass1", "password2": "longpass1"}, headers=H).status_code == 403
+admin.post("/api/admin/settings", json={"register_mode": "open"}, headers=H)
+assert anon.post("/api/register", json={"username": "x2", "password": "longpass1", "password2": "longpass1"}, headers=H).get_json()["pending"] is False
+admin.post("/api/admin/settings", json={"register_mode": "approval"}, headers=H)
+assert anon.get("/api/info").get_json()["register"] == "approval"
+
+# ---- forgot password -> admin sets a temporary one -> must choose a new one ----
+nas._fails.clear()
+assert anon.post("/api/forgot", json={"login": "nobody-here"}, headers=H).get_json() == {"ok": True}  # same answer
+assert anon.post("/api/forgot", json={"login": "new@home.lan"}, headers=H).status_code == 200
+anon.post("/api/forgot", json={"login": "newbie"}, headers=H)                                        # no duplicate
+resets = [x for x in admin.get("/api/admin/requests").get_json()["items"] if x["kind"] == "reset" and x["status"] == "open"]
+assert len(resets) == 1 and resets[0]["username"] == "newbie"
+assert admin.post(f"/api/admin/requests/{resets[0]['id']}", json={"action": "approve", "password": "Temp12345"}, headers=H).status_code == 200
+assert newbie.get("/api/me").status_code == 401                          # old sessions signed out
+nas._fails.clear()
+newbie = client("newbie", "Temp12345")
+assert newbie.get("/api/me").get_json()["must_change"] is True
+assert newbie.get("/api/list?root=home&path=").status_code == 403         # nothing else until changed
+assert newbie.post("/api/password", json={"old": "Temp12345", "new": "Temp12345"}, headers=H).status_code == 400
+assert newbie.post("/api/password", json={"old": "Temp12345", "new": "mine-now-1"}, headers=H).status_code == 200
+assert newbie.get("/api/list?root=home&path=").status_code == 200
+assert newbie.get("/api/me").get_json()["must_change"] is False
+
+# ---- storage limit is enforced on upload ----
+with nas.app.app_context():
+    nas.db().execute("UPDATE users SET quota=1000 WHERE username='newbie'")
+    nas.db().commit()
+nas._usage.clear()
+r = newbie.put("/api/upload?root=home&path=big.bin&offset=0&total=2000", data=b"x" * 2000, headers=H)
+assert r.status_code == 413 and "Not enough room" in r.get_json()["error"]
+assert newbie.put("/api/upload?root=home&path=small.bin&offset=0&total=500", data=b"x" * 500, headers=H).status_code == 200
+assert newbie.put("/api/upload?root=shared&path=nb.bin&offset=0&total=2000", data=b"x" * 2000, headers=H).status_code == 200  # Shared doesn't count
+with nas.app.app_context():
+    nas.db().execute("UPDATE users SET quota=? WHERE username='newbie'", (50 * GB,))
+    nas.db().commit()
+
+# ---- asking for more space; approved only if the disk can keep every promise ----
+assert newbie.post("/api/requests", json={"amount_gb": 10}, headers=H).status_code == 400     # must be more than now
+assert newbie.post("/api/requests", json={"amount_gb": 200, "note": "photos"}, headers=H).status_code == 200
+assert newbie.post("/api/requests", json={"amount_gb": 300}, headers=H).status_code == 409    # one at a time
+ask = next(x for x in admin.get("/api/admin/requests").get_json()["items"] if x["kind"] == "storage" and x["status"] == "open")
+FAKE["free"] = 100 * GB                                                   # disk nearly full now
+r = admin.post(f"/api/admin/requests/{ask['id']}", json={"action": "approve"}, headers=H)
+assert r.status_code == 409 and "Not enough disk space" in r.get_json()["error"]
+nid = next(u["id"] for u in admin.get("/api/admin/users").get_json()["users"] if u["username"] == "newbie")
+assert admin.post(f"/api/admin/users/{nid}", json={"quota_gb": 500}, headers=H).status_code == 409
+FAKE["free"] = 1500 * GB
+assert admin.post(f"/api/admin/requests/{ask['id']}", json={"action": "approve"}, headers=H).status_code == 200
+assert newbie.get("/api/me").get_json()["quota"] == 200 * GB
+assert newbie.get("/api/requests").get_json()["items"][0]["status"] == "approved"
+assert admin.post(f"/api/admin/users/{nid}", json={"quota_gb": None}, headers=H).status_code == 200  # no limit
+assert newbie.post("/api/requests", json={"amount_gb": 300}, headers=H).status_code == 400
 
 print("ALL TESTS PASSED")
