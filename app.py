@@ -837,8 +837,10 @@ def zip_response(folder):
         finally:
             ZIP_SLOTS.release()
     name = quote(folder.name + ".zip")
+    # plain filename= too: Android's download manager only reads that form
+    plain = (folder.name.encode("ascii", "ignore").decode().replace('"', "").strip() or "folder") + ".zip"
     return app.response_class(gen(), mimetype="application/zip", headers={
-        "Content-Disposition": f"attachment; filename*=UTF-8''{name}", "Cache-Control": "no-store"})
+        "Content-Disposition": f"attachment; filename=\"{plain}\"; filename*=UTF-8''{name}", "Cache-Control": "no-store"})
 
 
 @app.get("/api/zip")

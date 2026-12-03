@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Release builds are signed in GitHub Actions with the key stored in the repo's secrets.
+// Without it (pull requests, local builds) the debug key is used, which is fine for testing.
+def keystore = System.getenv("KEYSTORE_FILE")
+
+android {
+    namespace 'com.homenas.app'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.homenas.app"
+        minSdk 29            // Android 10+
+        targetSdk 35
+        versionCode((System.getenv("VERSION_CODE") ?: "1").toInteger())
+        versionName(System.getenv("VERSION_NAME") ?: "dev")
+    }
+
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                storeType "pkcs12"
+                storePassword System.getenv("KEYSTORE_PASSWORD")
+                keyAlias System.getenv("KEY_ALIAS")
+                keyPassword System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

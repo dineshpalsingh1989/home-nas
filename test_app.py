@@ -133,7 +133,9 @@ assert nas.app.test_client().post("/api/login", json={"username": "bob", "passwo
                                   headers=H).status_code == 429
 
 # ---- zip download ----
-z = zipfile.ZipFile(io.BytesIO(admin.get("/api/zip?root=disk&path=NAS").data))
+zr = admin.get("/api/zip?root=disk&path=NAS")
+assert 'filename="NAS.zip"' in zr.headers["Content-Disposition"]  # plain form for Android's downloader
+z = zipfile.ZipFile(io.BytesIO(zr.data))
 assert any(n.endswith("pics/b.bin") for n in z.namelist())
 assert z.read(next(n for n in z.namelist() if n.endswith("pics/b.bin"))) == data
 

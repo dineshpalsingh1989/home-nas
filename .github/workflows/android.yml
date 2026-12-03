@@ -1,0 +1,68 @@
+name: android
+
+on:
+  pull_request:
+    paths: ["android/**", ".github/workflows/android.yml"]
+  push:
+    branches: [main]
+    paths: ["android/**", ".github/workflows/android.yml"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to attach HomeNAS.apk to releases
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Signing key (releases only; pull requests get a debug-signed test build)
+        if: github.event_name != 'pull_request'
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No signing key in repo secrets: building a debug-signed APK"
+          fi
+
+      - name: Build APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: homenas
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: ${{ github.event.release.tag_name || 'dev' }}
+        run: gradle -p android assembleRelease --no-daemon --stacktrace
+
+      - name: Check the APK
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk HomeNAS.apk
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/aapt2" dump badging HomeNAS.apk | grep -E "^(package|application-label|sdkVersion|targetSdkVersion|uses-permission)"
+          "$BT/apksigner" verify --print-certs HomeNAS.apk | grep -E "Signer #1 certificate (DN|SHA-256)"
+          ls -l HomeNAS.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HomeNAS-apk
+          path: HomeNAS.apk
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" HomeNAS.apk --clobber

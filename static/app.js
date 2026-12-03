@@ -1030,6 +1030,10 @@ function renderPhone() {
       <img src="/api/qr?${qs({text: location.origin})}" alt="QR code to open the NAS" width="140" height="140" style="background:#fff;border-radius:10px;padding:6px">
       <div style="flex:1;min-width:220px"><h3>${ic("phone", 18)} Open the NAS on your phone</h3>
         <p class="sub" style="margin:0">Scan this with the phone camera (on the home Wi-Fi). Then use <b>Share → Add to Home Screen</b> (iPhone) or <b>⋮ → Add to Home screen</b> (Android) to get an app icon.</p></div></div>
+    ${window.HomeNASApp || isIOS ? "" : `<div class="panel"><h3>${ic("phone", 18)} Android app</h3>
+      <p class="sub">The NAS as a real app: an icon in your app drawer, uploads from the gallery, downloads to your phone.</p>
+      <a class="btn primary" href="https://github.com/dineshpalsingh1989/home-nas/releases/latest/download/HomeNAS.apk" target="_blank" rel="noopener">${ic("download", 16)}Download HomeNAS.apk</a>
+      <p class="muted" style="font-size:12.5px;margin:10px 0 0">Open the file and allow "Install unknown apps" when Android asks (once). Then type this address: <b>${esc(location.host)}</b></p></div>`}
     ${isIOS ? ios + android : android + ios}
   </div>`;
 }
@@ -1077,8 +1081,10 @@ function renderSettings() {
     <div class="panel"><h3>${ic("shield", 18)} 2-step verification</h3><div id="tfaBox"></div></div>
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("refresh", 18)} Updates</h3><div id="updBox" class="muted">Loading…</div></div>` : ""}
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("backup", 18)} Backup</h3><p class="sub">Keeps a second copy of your files on another USB drive, in case the main disk fails.</p><div id="bkBox" class="muted">Loading…</div></div>` : ""}
-    <div class="panel"><h3>Connect from other devices</h3><p class="sub">Open this address in any browser on the home Wi-Fi:</p>
+    <div class="panel"><h3>Connect from other devices</h3><p class="sub">Open this address in any browser on the home Wi-Fi, or type it into the Android app:</p>
       <code style="font-size:15px">${esc(location.origin)}</code></div>
+    ${window.HomeNASApp ? `<div class="panel"><h3>${ic("phone", 18)} This app</h3><p class="sub">Connected to <b>${esc(location.host)}</b>.</p>
+      <button class="btn" id="appAddr">Change NAS address</button></div>` : ""}
   </div>`;
   renderTfa();
   loadQuota();
@@ -1212,6 +1218,7 @@ $("#view").addEventListener("click", run(async e => {
     return;
   }
   if (e.target.closest("#bkRun")) { await api("/api/admin/backup/run", {body: {}}); toast("Backup started"); loadBackup(); }
+  if (e.target.closest("#appAddr") && window.HomeNASApp) window.HomeNASApp.changeAddress();
 }));
 $("#view").addEventListener("submit", run(async e => {
   if (e.target.id === "tfaForm") {
@@ -1224,5 +1231,20 @@ $("#view").addEventListener("submit", run(async e => {
     toast("Backup settings saved"); loadBackup();
   }
 }));
+
+// Android app back button: returns true if the page handled it (otherwise the app closes)
+window.nasBack = () => {
+  if (!$("#preview").classList.contains("hidden")) { closePreview(); return true; }
+  if ($("#dlg").open) { $("#dlg").close(); return true; }
+  if ($("#side").classList.contains("open")) { $("#side").classList.remove("open"); return true; }
+  if (!$("#login").classList.contains("hidden")) {
+    if ($("#loginForm").classList.contains("hidden") && $("#mustForm").classList.contains("hidden")) { loginCard("loginForm"); return true; }
+    return false;
+  }
+  if (S.view === "files" && S.search) { S.search = null; $("#search").value = ""; loadFiles(); return true; }
+  if (S.view === "files" && S.path) { go("files", S.root, S.path.includes("/") ? S.path.slice(0, S.path.lastIndexOf("/")) : ""); return true; }
+  if (!(S.view === "files" && S.root === "home")) { go("files", "home", ""); return true; }
+  return false;
+};
 
 start().catch(showLogin);
