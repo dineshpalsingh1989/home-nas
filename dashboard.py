@@ -5,10 +5,12 @@ Served on its own port (Settings > Home dashboard), separate from the NAS, with 
 import json
 import re
 import socket
+import tempfile
 import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -51,7 +53,10 @@ CONF = {"sources": list(DEFAULT_SOURCES)}  # set by app.py from the NAS settings
 DATA = {"news": {}, "weather": None, "air": None, "prayer": None, "warnings": [],
         "net": {"online": None, "ms": None, "since": time.time()}}
 _stamp = {}  # when each part was last fetched
+_busy = set()  # parts being fetched right now
 _wake = threading.Event()
+# kept on the USB disk (the service's TMPDIR), so the page is full straight after a restart
+CACHE = Path(tempfile.gettempdir()) / "nas-dashboard.json"
 
 # MET Malaysia writes its forecasts in Malay; longest phrases first
 MALAY = [("ribut petir", "thunderstorms"), ("hujan menyeluruh", "widespread rain"), ("tiada hujan", "no rain"),
@@ -70,7 +75,7 @@ def english(text):
 
 def get(url, limit=3 << 20):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (home-nas dashboard)"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=10) as r:
         return r.read(limit)
 
 
@@ -95,14 +100,17 @@ def parse_feed(raw, source_name):
     return items[:10]
 
 
+def fetch_source(key):
+    name = SOURCES[key][0]
+    try:
+        return key, {"name": name, "items": parse_feed(get(SOURCES[key][2]), name), "ok": True}
+    except Exception:  # one broken site must not hide the others
+        return key, {**(DATA["news"].get(key) or {"name": name, "items": []}), "ok": False}
+
+
 def fetch_news():
-    for key in CONF["sources"]:
-        name = SOURCES[key][0]
-        try:
-            DATA["news"][key] = {"name": name, "items": parse_feed(get(SOURCES[key][2]), name), "ok": True}
-        except Exception:  # one broken site must not hide the others
-            old = DATA["news"].get(key) or {"name": name, "items": []}
-            DATA["news"][key] = {**old, "ok": False}
+    with ThreadPoolExecutor(8) as pool:  # all sites at once: as slow as the slowest, not the sum
+        DATA["news"] = dict(pool.map(fetch_source, CONF["sources"]))
 
 
 def fetch_weather():
@@ -167,9 +175,8 @@ def check_net():
         except OSError:
             pass
     n = DATA["net"]
-    if (ms is not None) != n["online"]:
-        n.update(online=ms is not None, since=time.time())
-    n["ms"] = ms
+    DATA["net"] = {"online": ms is not None, "ms": ms,
+                   "since": n["since"] if (ms is not None) == n["online"] else time.time()}
 
 
 # part: (fetch, seconds between fetches, also refetch when the date changes)
@@ -177,33 +184,58 @@ JOBS = {"net": (check_net, 60, False), "weather": (fetch_weather, 1800, True), "
         "news": (fetch_news, 900, False), "prayer": (fetch_prayer, 6 * 3600, True)}
 
 
+def save():
+    try:
+        CACHE.write_text(json.dumps({"data": DATA, "stamp": _stamp}))
+    except (OSError, TypeError, ValueError, RuntimeError):
+        pass
+
+
+def load():
+    try:
+        c = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        return
+    DATA.update({k: v for k, v in c["data"].items() if k != "net"})
+    DATA["news"] = {k: v for k, v in DATA["news"].items() if k in CONF["sources"]}
+    _stamp.update({k: tuple(v) for k, v in c["stamp"].items() if k != "net"})
+
+
+def _job(name, fn, day):
+    try:
+        fn()
+    except Exception:  # keep the last good data; try again next round
+        pass
+    _stamp[name] = (time.time(), day)
+    _busy.discard(name)
+    save()
+
+
 def refresh(force=False):
+    """Start every part that is due, each in its own thread, so a slow site never holds up the rest."""
     day = time.strftime("%Y-%m-%d")
     for name, (fn, every, daily) in JOBS.items():
         last = _stamp.get(name)
-        if force or not last or time.time() - last[0] > every or (daily and last[1] != day):
-            try:
-                fn()
-            except Exception:  # keep the last good data; try again next round
-                pass
-            _stamp[name] = (time.time(), day)
+        if name not in _busy and (force or not last or time.time() - last[0] > every or (daily and last[1] != day)):
+            _busy.add(name)
+            threading.Thread(target=_job, args=(name, fn, day), daemon=True).start()
 
 
 def loop(running):
     """Background fetcher; running() says whether the dashboard is switched on."""
+    load()
     while True:
         if running():
             refresh()
-        _wake.wait(30)
+        _wake.wait(2)  # cheap: refresh() only starts parts that are due
         _wake.clear()
 
 
 def set_sources(keys):
     CONF["sources"] = [k for k in keys if k in SOURCES]
-    for k in list(DATA["news"]):
-        if k not in CONF["sources"]:
-            del DATA["news"][k]
-    _stamp.pop("news", None)
+    DATA["news"] = {k: v for k, v in DATA["news"].items() if k in CONF["sources"]}
+    if any(k not in DATA["news"] for k in CONF["sources"]):
+        _stamp.pop("news", None)  # a newly ticked site: fetch now
     _wake.set()
 
 

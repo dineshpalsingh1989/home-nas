@@ -407,6 +407,17 @@ assert [i["title"] for i in items] == ["New story", "Old story"], items
 assert dashboard.english("Ribut petir di beberapa tempat") == "Thunderstorms in some places"
 assert dashboard.english("Petang dan Malam") == "Afternoon and night"
 assert dashboard.english("Tiada Hujan") == "No rain"
+# the cache brings back the last data after a restart (but never the internet status, which goes stale)
+dashboard.CACHE = tmp / "dash-cache.json"
+dashboard.DATA["air"] = {"aqi": 42}
+dashboard.DATA["news"] = {"bbc": {"name": "BBC Asia", "items": items, "ok": True}, "nst": {"name": "NST", "items": [], "ok": True}}
+dashboard._stamp["air"] = (1.0, "2026-01-01")
+dashboard.save()
+dashboard.DATA["air"] = None
+dashboard.CONF["sources"] = ["bbc"]
+dashboard.load()
+assert dashboard.DATA["air"] == {"aqi": 42} and list(dashboard.DATA["news"]) == ["bbc"]  # unticked sites dropped
+assert dashboard._stamp["air"] == (1.0, "2026-01-01")
 assert [dashboard.air_label(v) for v in (20, 50, 51, 150, 250, 400, None)] ==     ["Good", "Good", "Moderate", "Unhealthy", "Very unhealthy", "Hazardous", ""]
 
 print("ALL TESTS PASSED")

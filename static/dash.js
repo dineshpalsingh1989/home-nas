@@ -69,11 +69,14 @@ async function load() {
     const d = await (await fetch("/data", {cache: "no-store"})).json();
     weather(d.weather, d.warnings, d.place); air(d.air); net(d.net); prayer(d.prayer); news(d.news, d.broken);
     $("#foot").textContent = `Updated ${d.updated} · refreshes by itself`;
+    // still filling in (first start): ask again soon instead of in a minute
+    if (!d.weather || !d.air || !d.prayer || d.net.online === null || !d.news.length) return setTimeout(load, 2000);
   } catch {
     $("#foot").textContent = "Can't reach the Pi right now. Trying again…";
+    return setTimeout(load, 5000);
   }
+  setTimeout(load, 60000);
 }
 
 tick(); load();
 setInterval(tick, 1000);
-setInterval(load, 60000);
