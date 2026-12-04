@@ -7,7 +7,7 @@ const S = {news: [], filter: "All"};
 const sky = c => c === 0 ? ["☀️", "Clear", ""] : c <= 2 ? ["🌤️", "Partly cloudy", ""] : c === 3 ? ["☁️", "Cloudy", "cloud"]
   : c <= 48 ? ["🌫️", "Hazy / foggy", "cloud"] : c <= 57 ? ["🌦️", "Drizzle", "rain"] : c <= 67 ? ["🌧️", "Rain", "rain"]
   : c <= 82 ? ["🌧️", "Showers", "rain"] : ["⛈️", "Thunderstorms", "storm"];
-const dayIcon = t => /thunder/i.test(t) ? "⛈️" : /rain/i.test(t) ? "🌧️" : /cloud/i.test(t) ? "☁️" : /hazy/i.test(t) ? "🌫️" : "☀️";
+const dayIcon = t => /^no rain/i.test(t) ? "☀️" : /thunder/i.test(t) ? "⛈️" : /rain/i.test(t) ? "🌧️" : /cloud/i.test(t) ? "☁️" : /hazy/i.test(t) ? "🌫️" : "☀️";
 const ago = ts => { const m = Math.round((Date.now() / 1000 - ts) / 60); return m < 60 ? `${Math.max(m, 1)} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`; };
 const dayName = d => new Date(d + "T12:00:00+08:00").toLocaleDateString("en-MY", {...TZ, weekday: "short", day: "numeric"});
 const hue = name => [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);

@@ -13,9 +13,40 @@ Your files stay at home. No subscriptions, no third-party cloud.
 ![platform](https://img.shields.io/badge/Raspberry%20Pi-5-c51a4a)
 ![python](https://img.shields.io/badge/python-3.11-3776ab)
 
-**[Screenshots](#-screenshots) · [Accounts & storage](#-accounts--storage-v15) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Test results](#-tested-on-a-real-raspberry-pi-5) · [Install](#-install-one-line) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
+**[🆕 Home dashboard](#-home-dashboard-v16) · [Screenshots](#-screenshots) · [Accounts & storage](#-accounts--storage-v15) · [Features](#-what-it-does) · [How it works](#%EF%B8%8F-how-it-fits-together) · [Test results](#-tested-on-a-real-raspberry-pi-5) · [Install](#-install-one-line) · [Security](#%EF%B8%8F-security) · [Changelog](CHANGELOG.md)**
 
 </div>
+
+---
+
+## 🏠 Home dashboard <sup>v1.6</sup>
+
+A **start page for the whole house**. Turn it on once in **Settings ➜ Home dashboard**, and every phone, tablet and laptop on your Wi-Fi can open it. No sign-in, no files: just what the family wants to see in the morning.
+
+<p align="center"><img src="docs/dashboard.svg" alt="Cartoon: a smiling Raspberry Pi in a house sends the home dashboard over Wi-Fi to a tablet, a phone and a laptop" width="820"></p>
+
+| | What you see | Where it comes from |
+|---|---|---|
+| 🌦️ | **Weather now**, the next 12 hours with rain chances, a 4-day forecast, and a "bring an umbrella" tip. The card changes colour with the sky | MET Malaysia (official forecast, translated to English) + Open-Meteo |
+| ⚠️ | **Weather warnings** for your state, such as thunderstorms or strong winds | MET Malaysia |
+| 😷 | **Haze level**: a coloured ring with the air-quality number, PM2.5, and plain advice ("close windows") | Open-Meteo air quality |
+| 📶 | **Internet status**: online or down, response time, and for how long | The Pi checks every minute |
+| 📰 | **News cards with pictures**, from the sites you tick (17 to choose from: The Star, Bernama, Malay Mail, Berita Harian, CNA, BBC…). Show all mixed, or one site | The news sites' own feeds |
+
+<table>
+<tr>
+<td width="50%"><img src="docs/screenshots/dashboard.png" alt="Home dashboard: weather card, haze ring, internet badge and news cards"><br><sub><b>Light mode</b></sub></td>
+<td width="50%"><img src="docs/screenshots/dashboard-dark.png" alt="Home dashboard in dark mode"><br><sub><b>Dark mode</b> follows your device</sub></td>
+</tr>
+</table>
+
+**How it works**
+- 🔌 **Its own port** (8081 by default), separate from the NAS. Turn it off and the port closes.
+- ⚡ **Fast:** the Pi fetches everything in the background at the same time (about 1 second) and keeps a copy on the disk, so the page opens full straight away, even after a restart.
+- 🏷️ **Type a name instead of an IP:** if you run Pi-hole, add a Local DNS record (`home` ➜ the Pi's IP), then open `http://home:8081` and make it the browser's start page.
+- 🔒 **Safe to leave open:** the dashboard can't see any files or accounts, and only links to the news sites themselves.
+
+<sub>Screenshots use demo headlines.</sub>
 
 ---
 

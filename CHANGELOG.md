@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Dashboard: a "No rain" day shows a sun instead of a rain cloud.
+
+### Docs
+- README: Home dashboard section with a cartoon and light/dark screenshots.
+
 ## v1.6.1 — 2026-12-04
 
 ### Changed

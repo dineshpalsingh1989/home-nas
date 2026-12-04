@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 490" width="960" height="490" font-family="Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Cartoon: a smiling Raspberry Pi in a house sends the home dashboard over Wi-Fi to a tablet, a phone and a laptop. Each screen shows the weather, the haze level, internet status and news cards">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e8f0ff"/><stop offset="1" stop-color="#fdf0fb"/></linearGradient>
+    <linearGradient id="rain" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#3b5b8a"/></linearGradient>
+    <linearGradient id="n1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a16207"/><stop offset="1" stop-color="#4d7c0f"/></linearGradient>
+    <linearGradient id="n2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a21caf"/><stop offset="1" stop-color="#7f1d1d"/></linearGradient>
+    <linearGradient id="n3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d4ed8"/><stop offset="1" stop-color="#312e81"/></linearGradient>
+    <linearGradient id="photo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7dd3fc"/><stop offset=".6" stop-color="#bae6fd"/><stop offset=".6" stop-color="#4ade80"/><stop offset="1" stop-color="#16a34a"/></linearGradient>
+
+    <!-- the dashboard, drawn once and reused on every screen (240 x 160) -->
+    <g id="dash">
+      <rect width="240" height="160" rx="10" fill="#eef2f8"/>
+      <text x="10" y="20" font-size="15" font-weight="700" fill="#16202f">4:59 pm</text>
+      <rect x="160" y="8" width="72" height="16" rx="8" fill="#fff"/><circle cx="170" cy="16" r="3.5" fill="#16a34a"/>
+      <text x="177" y="20" font-size="8" font-weight="600" fill="#16202f">Internet OK</text>
+      <rect x="8" y="30" width="150" height="62" rx="9" fill="url(#rain)"/>
+      <ellipse cx="30" cy="52" rx="11" ry="8" fill="#fff"/><ellipse cx="38" cy="48" rx="9" ry="8" fill="#fff"/>
+      <path d="M26 62l-3 6M34 62l-3 6M42 62l-3 6" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+      <text x="56" y="60" font-size="22" font-weight="700" fill="#fff">27°</text>
+      <rect x="56" y="66" width="70" height="8" rx="4" fill="#fff" opacity=".25"/>
+      <g fill="#fff" opacity=".18"><rect x="14" y="78" width="16" height="10" rx="4"/><rect x="34" y="78" width="16" height="10" rx="4"/><rect x="54" y="78" width="16" height="10" rx="4"/><rect x="74" y="78" width="16" height="10" rx="4"/><rect x="94" y="78" width="16" height="10" rx="4"/><rect x="114" y="78" width="16" height="10" rx="4"/><rect x="134" y="78" width="16" height="10" rx="4"/></g>
+      <rect x="164" y="30" width="68" height="62" rx="9" fill="#fff"/>
+      <circle cx="198" cy="58" r="18" fill="none" stroke="#e6eaf1" stroke-width="6"/>
+      <circle cx="198" cy="58" r="18" fill="none" stroke="#ea580c" stroke-width="6" stroke-dasharray="40 200" transform="rotate(-90 198 58)" stroke-linecap="round"/>
+      <text x="198" y="62" font-size="11" font-weight="700" text-anchor="middle" fill="#16202f">106</text>
+      <rect x="180" y="80" width="36" height="8" rx="4" fill="#ea580c"/>
+      <g>
+        <rect x="8" y="98" width="72" height="56" rx="8" fill="#fff"/><rect x="8" y="98" width="72" height="30" rx="8" fill="url(#photo)"/><rect x="8" y="120" width="72" height="8" fill="#16a34a"/>
+        <rect x="14" y="134" width="58" height="5" rx="2.5" fill="#cbd5e1"/><rect x="14" y="143" width="26" height="6" rx="3" fill="#2563eb"/>
+        <rect x="84" y="98" width="72" height="56" rx="8" fill="#fff"/><rect x="84" y="98" width="72" height="30" rx="8" fill="url(#n1)"/><rect x="84" y="120" width="72" height="8" fill="#4d7c0f"/>
+        <rect x="90" y="134" width="58" height="5" rx="2.5" fill="#cbd5e1"/><rect x="90" y="143" width="26" height="6" rx="3" fill="#a16207"/>
+        <rect x="160" y="98" width="72" height="56" rx="8" fill="#fff"/><rect x="160" y="98" width="72" height="30" rx="8" fill="url(#n2)"/><rect x="160" y="120" width="72" height="8" fill="#7f1d1d"/>
+        <rect x="166" y="134" width="58" height="5" rx="2.5" fill="#cbd5e1"/><rect x="166" y="143" width="26" height="6" rx="3" fill="#a21caf"/>
+      </g>
+    </g>
+    <path id="spark" d="M0-9 L2.5-2.5 L9 0 L2.5 2.5 L0 9 L-2.5 2.5 L-9 0 L-2.5-2.5z" fill="#fbbf24"/>
+  </defs>
+
+  <rect width="960" height="490" rx="28" fill="url(#bg)"/>
+
+  <!-- sky: sun, rain cloud, a little haze -->
+  <circle cx="70" cy="62" r="26" fill="#fde047"/><g stroke="#fde047" stroke-width="4" stroke-linecap="round">
+    <path d="M70 22v-8M70 110v-8M30 62h-8M118 62h-8M42 34l-6-6M104 96l-6-6M98 34l6-6M36 96l6-6"/></g>
+  <g fill="#fff"><ellipse cx="120" cy="78" rx="30" ry="15"/><ellipse cx="146" cy="68" rx="24" ry="18"/><ellipse cx="170" cy="80" rx="24" ry="13"/></g>
+  <path d="M126 102l-5 10M146 104l-5 10M166 102l-5 10" stroke="#60a5fa" stroke-width="4" stroke-linecap="round"/>
+  <g fill="#cbd5e1" opacity=".5"><ellipse cx="840" cy="50" rx="60" ry="10"/><ellipse cx="880" cy="70" rx="45" ry="8"/></g>
+
+  <!-- house with the Pi inside -->
+  <path d="M60 250 L170 165 L280 250 Z" fill="#f87171"/><path d="M60 250 L170 165 L280 250" fill="none" stroke="#dc2626" stroke-width="6" stroke-linejoin="round"/>
+  <rect x="80" y="248" width="180" height="150" rx="10" fill="#fff7ed" stroke="#fdba74" stroke-width="4"/>
+  <rect x="220" y="182" width="22" height="40" fill="#b45309"/>
+  <!-- the Pi: green board, smiling -->
+  <rect x="112" y="290" width="116" height="84" rx="12" fill="#16a34a"/>
+  <g fill="#fbbf24"><rect x="120" y="296" width="6" height="6" rx="1"/><rect x="130" y="296" width="6" height="6" rx="1"/><rect x="140" y="296" width="6" height="6" rx="1"/><rect x="150" y="296" width="6" height="6" rx="1"/><rect x="160" y="296" width="6" height="6" rx="1"/><rect x="170" y="296" width="6" height="6" rx="1"/><rect x="180" y="296" width="6" height="6" rx="1"/><rect x="190" y="296" width="6" height="6" rx="1"/><rect x="200" y="296" width="6" height="6" rx="1"/><rect x="210" y="296" width="6" height="6" rx="1"/></g>
+  <circle cx="150" cy="328" r="7" fill="#fff"/><circle cx="190" cy="328" r="7" fill="#fff"/>
+  <circle cx="151" cy="329" r="3.5" fill="#16202f"/><circle cx="191" cy="329" r="3.5" fill="#16202f"/>
+  <path d="M154 346 Q170 360 186 346" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="138" cy="344" r="5" fill="#f9a8d4" opacity=".8"/><circle cx="202" cy="344" r="5" fill="#f9a8d4" opacity=".8"/>
+  <rect x="134" y="380" width="72" height="18" rx="9" fill="#2563eb"/>
+  <text x="170" y="393" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">:8081</text>
+
+  <!-- wifi waves -->
+  <g fill="none" stroke="#60a5fa" stroke-width="5" stroke-linecap="round">
+    <path d="M238 300 q14 -14 0 -28"/><path d="M252 312 q26 -26 0 -52"/><path d="M266 324 q38 -38 0 -76"/>
+  </g>
+  <g fill="none" stroke="#60a5fa" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 12">
+    <path d="M300 280 C360 220 400 190 440 170"/><path d="M300 300 C400 300 520 330 600 345"/><path d="M300 320 C380 380 520 400 700 390"/>
+  </g>
+
+  <!-- tablet -->
+  <rect x="420" y="40" width="300" height="210" rx="20" fill="#1f2937"/>
+  <use href="#dash" transform="translate(436 56) scale(1.117)"/>
+  <!-- phone -->
+  <rect x="570" y="270" width="104" height="176" rx="18" fill="#1f2937"/>
+  <g transform="translate(580 286)"><rect width="84" height="144" rx="8" fill="#eef2f8"/>
+    <text x="7" y="15" font-size="11" font-weight="700" fill="#16202f">4:59</text>
+    <rect x="6" y="22" width="72" height="44" rx="7" fill="url(#rain)"/><text x="40" y="50" font-size="15" font-weight="700" fill="#fff">27°</text>
+    <ellipse cx="22" cy="42" rx="8" ry="6" fill="#fff"/><path d="M19 52l-2 4M25 52l-2 4" stroke="#93c5fd" stroke-width="1.5" stroke-linecap="round"/>
+    <rect x="6" y="70" width="72" height="30" rx="7" fill="#fff"/><circle cx="22" cy="85" r="9" fill="none" stroke="#ea580c" stroke-width="3.5"/><rect x="36" y="80" width="34" height="9" rx="4.5" fill="#ea580c"/>
+    <rect x="6" y="104" width="72" height="36" rx="7" fill="#fff"/><rect x="6" y="104" width="72" height="20" rx="7" fill="url(#n3)"/><rect x="12" y="129" width="56" height="4" rx="2" fill="#cbd5e1"/></g>
+  <!-- laptop -->
+  <rect x="712" y="270" width="214" height="148" rx="12" fill="#1f2937"/>
+  <use href="#dash" transform="translate(722 280) scale(0.81)"/>
+  <path d="M690 418 h258 l-14 20 h-230 z" fill="#94a3b8"/>
+
+  <!-- sparkles + labels -->
+  <use href="#spark" transform="translate(395 80)"/><use href="#spark" transform="translate(745 60) scale(.7)"/><use href="#spark" transform="translate(690 300) scale(.6)"/>
+  <g font-size="14" font-weight="700" fill="#16202f">
+    <rect x="752" y="150" width="176" height="96" rx="16" fill="#fff" opacity=".9"/>
+    <text x="768" y="176">🌦️ Weather &amp; rain</text>
+    <text x="768" y="198">😷 Haze level</text>
+    <text x="768" y="220">📶 Internet status</text>
+  </g>
+  <g font-size="14" font-weight="700" fill="#16202f">
+    <text x="768" y="240">📰 News with pictures</text>
+  </g>
+  <text x="170" y="430" font-size="15" font-weight="700" fill="#16202f" text-anchor="middle">Your Pi, at home</text>
+  <text x="480" y="474" font-size="14" fill="#475569" text-anchor="middle">Open <tspan font-weight="700" fill="#2563eb">http://home:8081</tspan> on any phone, tablet or laptop on your Wi-Fi</text>
+</svg>
