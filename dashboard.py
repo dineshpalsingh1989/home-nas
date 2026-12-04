@@ -1,7 +1,8 @@
-"""Home dashboard: weather, news, haze, prayer times and internet status for everyone on the Wi-Fi.
+"""Home dashboard: weather, haze, internet status and news for everyone on the Wi-Fi.
 
 Served on its own port (Settings > Home dashboard), separate from the NAS, with no login and no files.
 """
+import html
 import json
 import re
 import socket
@@ -19,8 +20,7 @@ from flask import Flask, jsonify, send_from_directory
 
 HERE = Path(__file__).resolve().parent
 # shortcut: the area is fixed to Subang Jaya; make these Settings if the NAS is ever used elsewhere
-PLACE = {"name": "Subang Jaya", "lat": 3.0438, "lon": 101.5806, "district": "Petaling", "state": "Selangor",
-         "zone": "SGR01"}
+PLACE = {"name": "Subang Jaya", "lat": 3.0438, "lon": 101.5806, "district": "Petaling", "state": "Selangor"}
 
 
 def gnews(site):
@@ -50,7 +50,7 @@ SOURCES = {
 DEFAULT_SOURCES = ["thestar", "bernama", "malaymail", "bharian", "cna"]
 
 CONF = {"sources": list(DEFAULT_SOURCES)}  # set by app.py from the NAS settings
-DATA = {"news": {}, "weather": None, "air": None, "prayer": None, "warnings": [],
+DATA = {"news": {}, "weather": None, "air": None, "warnings": [],
         "net": {"online": None, "ms": None, "since": time.time()}}
 _stamp = {}  # when each part was last fetched
 _busy = set()  # parts being fetched right now
@@ -84,6 +84,23 @@ def safe_link(url):
     return url if url.startswith(("https://", "http://")) else ""
 
 
+MEDIA, CONTENT = "{http://search.yahoo.com/mrss/}", "{http://purl.org/rss/1.0/modules/content/}"
+
+
+def image_of(it):
+    """The story's picture: media:thumbnail / media:content, an image enclosure, or the first <img> in the text."""
+    for tag in ("thumbnail", "content"):
+        for m in it.iter(MEDIA + tag):
+            if m.get("medium", "image") == "image" and safe_link(m.get("url")):
+                return safe_link(m.get("url"))
+    for e in it.findall("enclosure"):
+        if (e.get("type") or "image/").startswith("image/") and safe_link(e.get("url")):
+            return safe_link(e.get("url"))
+    text = (it.findtext("description") or "") + (it.findtext(CONTENT + "encoded") or "")
+    m = re.search(r"""<img[^>]+src=["']([^"']+)""", text)
+    return safe_link(html.unescape(m[1])) if m else ""
+
+
 def parse_feed(raw, source_name):
     items = []
     for it in ET.fromstring(raw).iter("item"):
@@ -95,7 +112,7 @@ def parse_feed(raw, source_name):
         except (TypeError, ValueError):
             ts = 0
         if title and link:
-            items.append({"title": title[:300], "link": link, "ts": ts})
+            items.append({"title": title[:300], "link": link, "ts": ts, "img": image_of(it)[:1000]})
     items.sort(key=lambda x: -x["ts"])
     return items[:10]
 
@@ -155,15 +172,6 @@ def air_label(aqi):
     return "Hazardous" if aqi is not None else ""
 
 
-def fetch_prayer():
-    j = json.loads(get("https://www.e-solat.gov.my/index.php?r=esolatApi/TakwimSolat&period=today&zone="
-                       + PLACE["zone"]))
-    t = j["prayerTime"][0]
-    DATA["prayer"] = {"date": time.strftime("%Y-%m-%d"), "hijri": t.get("hijri", ""),
-                      "times": [[n, t[k][:5]] for n, k in (("Subuh", "fajr"), ("Syuruk", "syuruk"), ("Zohor", "dhuhr"),
-                                                            ("Asar", "asr"), ("Maghrib", "maghrib"), ("Isyak", "isha"))]}
-
-
 def check_net():
     ms = None
     for host in ("1.1.1.1", "8.8.8.8"):
@@ -181,7 +189,7 @@ def check_net():
 
 # part: (fetch, seconds between fetches, also refetch when the date changes)
 JOBS = {"net": (check_net, 60, False), "weather": (fetch_weather, 1800, True), "air": (fetch_air, 1800, False),
-        "news": (fetch_news, 900, False), "prayer": (fetch_prayer, 6 * 3600, True)}
+        "news": (fetch_news, 900, False)}
 
 
 def save():
@@ -196,9 +204,9 @@ def load():
         c = json.loads(CACHE.read_text())
     except (OSError, ValueError):
         return
-    DATA.update({k: v for k, v in c["data"].items() if k != "net"})
+    DATA.update({k: v for k, v in c["data"].items() if k in DATA and k != "net"})
     DATA["news"] = {k: v for k, v in DATA["news"].items() if k in CONF["sources"]}
-    _stamp.update({k: tuple(v) for k, v in c["stamp"].items() if k != "net"})
+    _stamp.update({k: tuple(v) for k, v in c["stamp"].items() if k in JOBS and k != "net"})
 
 
 def _job(name, fn, day):
@@ -247,7 +255,7 @@ def headers(resp):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
     return resp
 
@@ -264,10 +272,10 @@ def script():
 
 @app.get("/data")
 def data():
-    news = [{"source": DATA["news"][k]["name"], "items": DATA["news"][k]["items"][:6]}
+    news = [{"source": DATA["news"][k]["name"], "items": DATA["news"][k]["items"]}
             for k in CONF["sources"] if DATA["news"].get(k, {}).get("items")]
     return jsonify(place=PLACE["name"], now=time.time(), weather=DATA["weather"], air=DATA["air"],
-                   prayer=DATA["prayer"], warnings=DATA["warnings"], net=DATA["net"], news=news,
+                   warnings=DATA["warnings"], net=DATA["net"], news=news,
                    broken=[DATA["news"][k]["name"] for k in CONF["sources"]
                            if k in DATA["news"] and not DATA["news"][k]["ok"]],
                    updated=datetime.now().strftime("%H:%M"))

@@ -148,7 +148,7 @@ Shared and Trash don't count toward anyone's limit. Sign-up can be set to **need
 | 💤 | **Rest mode** | Quiet for 5 min: gives memory back (about 50 MB measured). Lets the hard disk sleep. Wakes instantly |
 | ⚖️ | **Fair sharing** | Heavy jobs (whole-disk search, zips, thumbnails) take turns, so 20 people at once still get answers in 0.1–0.3 s, with no errors ([test results](#-tested-on-a-real-raspberry-pi-5)) |
 | 🛡️ | **Security** | 2-step codes (Google / Microsoft Authenticator), lockouts, strict CSP |
-| 🏠 | **Home dashboard** <sup>v1.6</sup> | Turn it on in Settings: a page for everyone on the Wi-Fi (no sign-in, no files) on its **own port** with the weather and MET Malaysia warnings, haze (PM2.5), prayer times, internet status, and headlines from news sites you tick (The Star, Bernama, Malay Mail, Berita Harian, CNA and more) |
+| 🏠 | **Home dashboard** <sup>v1.6</sup> | Turn it on in Settings: a page for everyone on the Wi-Fi (no sign-in, no files) on its **own port** with the weather and MET Malaysia warnings, haze (PM2.5), internet status, and news cards with pictures from news sites you tick (The Star, Bernama, Malay Mail, Berita Harian, CNA and more) |
 | 🌗 | **Looks good everywhere** | Dark mode, works on phones |
 
 ---
@@ -478,7 +478,7 @@ test_app.py         self-check, runs during install
 static/index.html   web app: layout and styles
 static/app.js       web app: everything you click
 static/share.*      public page for share links
-dashboard.py        home dashboard: weather, haze, prayer times, internet, news (its own port)
+dashboard.py        home dashboard: weather, haze, internet, news (its own port)
 static/dash.*       home dashboard page
 static/icon*, manifest.json   app icon for "Add to Home Screen"
 config/             Samba, MiniDLNA, account-sync helper
