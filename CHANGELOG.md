@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.6.1 — 2026-12-04
+
+### Changed
+- **New dashboard look:** rounded "bubble" cards. The weather card changes colour with the sky (sunny, cloudy, rain, storm, night), with hour-by-hour and day-by-day bubbles. Haze is a coloured ring. Internet status is a small badge next to the clock.
+- **News with pictures:** each story is a card with its photo (a coloured tile for sites that send none, like The Star and Bernama). The newest story with a photo is shown big. Buttons on top show all sites mixed, or one site.
+- **Prayer times removed.**
+
+### Fixed
+- **Home dashboard loads fast.** All sites are fetched at the same time instead of one after another (about 1 s in total instead of waiting on each), and fetching starts within 2 s of turning it on instead of up to 30 s.
+- **Ready straight after a restart:** the last weather, news and prayer times are kept on the USB disk and shown at once while fresh data comes in.
+- The page asks again every 2 s until everything has arrived, then every minute.
+
 ## v1.6.0 — 2026-12-04
 
 ### Added

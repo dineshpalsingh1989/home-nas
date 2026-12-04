@@ -400,13 +400,33 @@ rss = b"""<?xml version="1.0"?><rss><channel>
 <item><title>Old story - The Star</title><link>https://example.com/a</link><pubDate>Mon, 01 Dec 2026 01:00:00 GMT</pubDate></item>
 <item><title>New   story - The Star</title><link>https://example.com/b</link><pubDate>Thu, 03 Dec 2026 01:00:00 GMT</pubDate></item>
 <item><title>Bad link</title><link>javascript:alert(1)</link></item>
+<item xmlns:media="http://search.yahoo.com/mrss/"><title>With thumb</title><link>https://example.com/t</link><media:thumbnail url="https://img.example.com/t.jpg"/></item>
+<item><title>With enclosure</title><link>https://example.com/e</link><enclosure url="https://img.example.com/e.jpg" type="image/jpeg"/></item>
+<item><title>With img</title><link>https://example.com/i</link><description>&lt;p&gt;&lt;img src="https://img.example.com/i.jpg?a=1&amp;amp;b=2"&gt;&lt;/p&gt;</description></item>
+<item><title>Bad img</title><link>https://example.com/x</link><description>&lt;img src="javascript:alert(1)"&gt;</description></item>
 <item><title></title><link>https://example.com/empty</link></item>
 </channel></rss>"""
 items = dashboard.parse_feed(rss, "The Star")
-assert [i["title"] for i in items] == ["New story", "Old story"], items
+assert [i["title"] for i in items][:2] == ["New story", "Old story"], items
+assert "Bad link" not in [i["title"] for i in items]
+pics = {i["title"]: i["img"] for i in items}
+assert pics == {"New story": "", "Old story": "", "With thumb": "https://img.example.com/t.jpg",
+                "With enclosure": "https://img.example.com/e.jpg", "With img": "https://img.example.com/i.jpg?a=1&b=2",
+                "Bad img": ""}, pics
 assert dashboard.english("Ribut petir di beberapa tempat") == "Thunderstorms in some places"
 assert dashboard.english("Petang dan Malam") == "Afternoon and night"
 assert dashboard.english("Tiada Hujan") == "No rain"
+# the cache brings back the last data after a restart (but never the internet status, which goes stale)
+dashboard.CACHE = tmp / "dash-cache.json"
+dashboard.DATA["air"] = {"aqi": 42}
+dashboard.DATA["news"] = {"bbc": {"name": "BBC Asia", "items": items, "ok": True}, "nst": {"name": "NST", "items": [], "ok": True}}
+dashboard._stamp["air"] = (1.0, "2026-01-01")
+dashboard.save()
+dashboard.DATA["air"] = None
+dashboard.CONF["sources"] = ["bbc"]
+dashboard.load()
+assert dashboard.DATA["air"] == {"aqi": 42} and list(dashboard.DATA["news"]) == ["bbc"]  # unticked sites dropped
+assert dashboard._stamp["air"] == (1.0, "2026-01-01")
 assert [dashboard.air_label(v) for v in (20, 50, 51, 150, 250, 400, None)] ==     ["Good", "Good", "Moderate", "Unhealthy", "Very unhealthy", "Hazardous", ""]
 
 print("ALL TESTS PASSED")

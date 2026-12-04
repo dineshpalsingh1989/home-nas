@@ -1,14 +1,17 @@
-"""Home dashboard: weather, news, haze, prayer times and internet status for everyone on the Wi-Fi.
+"""Home dashboard: weather, haze, internet status and news for everyone on the Wi-Fi.
 
 Served on its own port (Settings > Home dashboard), separate from the NAS, with no login and no files.
 """
+import html
 import json
 import re
 import socket
+import tempfile
 import threading
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -17,8 +20,7 @@ from flask import Flask, jsonify, send_from_directory
 
 HERE = Path(__file__).resolve().parent
 # shortcut: the area is fixed to Subang Jaya; make these Settings if the NAS is ever used elsewhere
-PLACE = {"name": "Subang Jaya", "lat": 3.0438, "lon": 101.5806, "district": "Petaling", "state": "Selangor",
-         "zone": "SGR01"}
+PLACE = {"name": "Subang Jaya", "lat": 3.0438, "lon": 101.5806, "district": "Petaling", "state": "Selangor"}
 
 
 def gnews(site):
@@ -48,10 +50,13 @@ SOURCES = {
 DEFAULT_SOURCES = ["thestar", "bernama", "malaymail", "bharian", "cna"]
 
 CONF = {"sources": list(DEFAULT_SOURCES)}  # set by app.py from the NAS settings
-DATA = {"news": {}, "weather": None, "air": None, "prayer": None, "warnings": [],
+DATA = {"news": {}, "weather": None, "air": None, "warnings": [],
         "net": {"online": None, "ms": None, "since": time.time()}}
 _stamp = {}  # when each part was last fetched
+_busy = set()  # parts being fetched right now
 _wake = threading.Event()
+# kept on the USB disk (the service's TMPDIR), so the page is full straight after a restart
+CACHE = Path(tempfile.gettempdir()) / "nas-dashboard.json"
 
 # MET Malaysia writes its forecasts in Malay; longest phrases first
 MALAY = [("ribut petir", "thunderstorms"), ("hujan menyeluruh", "widespread rain"), ("tiada hujan", "no rain"),
@@ -70,13 +75,30 @@ def english(text):
 
 def get(url, limit=3 << 20):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (home-nas dashboard)"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=10) as r:
         return r.read(limit)
 
 
 def safe_link(url):
     url = (url or "").strip()
     return url if url.startswith(("https://", "http://")) else ""
+
+
+MEDIA, CONTENT = "{http://search.yahoo.com/mrss/}", "{http://purl.org/rss/1.0/modules/content/}"
+
+
+def image_of(it):
+    """The story's picture: media:thumbnail / media:content, an image enclosure, or the first <img> in the text."""
+    for tag in ("thumbnail", "content"):
+        for m in it.iter(MEDIA + tag):
+            if m.get("medium", "image") == "image" and safe_link(m.get("url")):
+                return safe_link(m.get("url"))
+    for e in it.findall("enclosure"):
+        if (e.get("type") or "image/").startswith("image/") and safe_link(e.get("url")):
+            return safe_link(e.get("url"))
+    text = (it.findtext("description") or "") + (it.findtext(CONTENT + "encoded") or "")
+    m = re.search(r"""<img[^>]+src=["']([^"']+)""", text)
+    return safe_link(html.unescape(m[1])) if m else ""
 
 
 def parse_feed(raw, source_name):
@@ -90,19 +112,22 @@ def parse_feed(raw, source_name):
         except (TypeError, ValueError):
             ts = 0
         if title and link:
-            items.append({"title": title[:300], "link": link, "ts": ts})
+            items.append({"title": title[:300], "link": link, "ts": ts, "img": image_of(it)[:1000]})
     items.sort(key=lambda x: -x["ts"])
     return items[:10]
 
 
+def fetch_source(key):
+    name = SOURCES[key][0]
+    try:
+        return key, {"name": name, "items": parse_feed(get(SOURCES[key][2]), name), "ok": True}
+    except Exception:  # one broken site must not hide the others
+        return key, {**(DATA["news"].get(key) or {"name": name, "items": []}), "ok": False}
+
+
 def fetch_news():
-    for key in CONF["sources"]:
-        name = SOURCES[key][0]
-        try:
-            DATA["news"][key] = {"name": name, "items": parse_feed(get(SOURCES[key][2]), name), "ok": True}
-        except Exception:  # one broken site must not hide the others
-            old = DATA["news"].get(key) or {"name": name, "items": []}
-            DATA["news"][key] = {**old, "ok": False}
+    with ThreadPoolExecutor(8) as pool:  # all sites at once: as slow as the slowest, not the sum
+        DATA["news"] = dict(pool.map(fetch_source, CONF["sources"]))
 
 
 def fetch_weather():
@@ -147,15 +172,6 @@ def air_label(aqi):
     return "Hazardous" if aqi is not None else ""
 
 
-def fetch_prayer():
-    j = json.loads(get("https://www.e-solat.gov.my/index.php?r=esolatApi/TakwimSolat&period=today&zone="
-                       + PLACE["zone"]))
-    t = j["prayerTime"][0]
-    DATA["prayer"] = {"date": time.strftime("%Y-%m-%d"), "hijri": t.get("hijri", ""),
-                      "times": [[n, t[k][:5]] for n, k in (("Subuh", "fajr"), ("Syuruk", "syuruk"), ("Zohor", "dhuhr"),
-                                                            ("Asar", "asr"), ("Maghrib", "maghrib"), ("Isyak", "isha"))]}
-
-
 def check_net():
     ms = None
     for host in ("1.1.1.1", "8.8.8.8"):
@@ -167,43 +183,67 @@ def check_net():
         except OSError:
             pass
     n = DATA["net"]
-    if (ms is not None) != n["online"]:
-        n.update(online=ms is not None, since=time.time())
-    n["ms"] = ms
+    DATA["net"] = {"online": ms is not None, "ms": ms,
+                   "since": n["since"] if (ms is not None) == n["online"] else time.time()}
 
 
 # part: (fetch, seconds between fetches, also refetch when the date changes)
 JOBS = {"net": (check_net, 60, False), "weather": (fetch_weather, 1800, True), "air": (fetch_air, 1800, False),
-        "news": (fetch_news, 900, False), "prayer": (fetch_prayer, 6 * 3600, True)}
+        "news": (fetch_news, 900, False)}
+
+
+def save():
+    try:
+        CACHE.write_text(json.dumps({"data": DATA, "stamp": _stamp}))
+    except (OSError, TypeError, ValueError, RuntimeError):
+        pass
+
+
+def load():
+    try:
+        c = json.loads(CACHE.read_text())
+    except (OSError, ValueError):
+        return
+    DATA.update({k: v for k, v in c["data"].items() if k in DATA and k != "net"})
+    DATA["news"] = {k: v for k, v in DATA["news"].items() if k in CONF["sources"]}
+    _stamp.update({k: tuple(v) for k, v in c["stamp"].items() if k in JOBS and k != "net"})
+
+
+def _job(name, fn, day):
+    try:
+        fn()
+    except Exception:  # keep the last good data; try again next round
+        pass
+    _stamp[name] = (time.time(), day)
+    _busy.discard(name)
+    save()
 
 
 def refresh(force=False):
+    """Start every part that is due, each in its own thread, so a slow site never holds up the rest."""
     day = time.strftime("%Y-%m-%d")
     for name, (fn, every, daily) in JOBS.items():
         last = _stamp.get(name)
-        if force or not last or time.time() - last[0] > every or (daily and last[1] != day):
-            try:
-                fn()
-            except Exception:  # keep the last good data; try again next round
-                pass
-            _stamp[name] = (time.time(), day)
+        if name not in _busy and (force or not last or time.time() - last[0] > every or (daily and last[1] != day)):
+            _busy.add(name)
+            threading.Thread(target=_job, args=(name, fn, day), daemon=True).start()
 
 
 def loop(running):
     """Background fetcher; running() says whether the dashboard is switched on."""
+    load()
     while True:
         if running():
             refresh()
-        _wake.wait(30)
+        _wake.wait(2)  # cheap: refresh() only starts parts that are due
         _wake.clear()
 
 
 def set_sources(keys):
     CONF["sources"] = [k for k in keys if k in SOURCES]
-    for k in list(DATA["news"]):
-        if k not in CONF["sources"]:
-            del DATA["news"][k]
-    _stamp.pop("news", None)
+    DATA["news"] = {k: v for k, v in DATA["news"].items() if k in CONF["sources"]}
+    if any(k not in DATA["news"] for k in CONF["sources"]):
+        _stamp.pop("news", None)  # a newly ticked site: fetch now
     _wake.set()
 
 
@@ -215,7 +255,7 @@ def headers(resp):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = (
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'")
     return resp
 
@@ -232,10 +272,10 @@ def script():
 
 @app.get("/data")
 def data():
-    news = [{"source": DATA["news"][k]["name"], "items": DATA["news"][k]["items"][:6]}
+    news = [{"source": DATA["news"][k]["name"], "items": DATA["news"][k]["items"]}
             for k in CONF["sources"] if DATA["news"].get(k, {}).get("items")]
     return jsonify(place=PLACE["name"], now=time.time(), weather=DATA["weather"], air=DATA["air"],
-                   prayer=DATA["prayer"], warnings=DATA["warnings"], net=DATA["net"], news=news,
+                   warnings=DATA["warnings"], net=DATA["net"], news=news,
                    broken=[DATA["news"][k]["name"] for k in CONF["sources"]
                            if k in DATA["news"] and not DATA["news"][k]["ok"]],
                    updated=datetime.now().strftime("%H:%M"))

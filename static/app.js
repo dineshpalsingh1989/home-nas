@@ -1076,7 +1076,7 @@ function renderSettings() {
       <button class="btn primary">Save</button></form></div>` : ""}
     <div class="panel"><h3>${ic("shield", 18)} 2-step verification</h3><div id="tfaBox"></div></div>
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("refresh", 18)} Updates</h3><div id="updBox" class="muted">Loading…</div></div>` : ""}
-    ${S.me.is_admin ? `<div class="panel"><h3>Home dashboard</h3><p class="sub">A page with the weather, haze, prayer times, internet status and news for everyone on the home Wi-Fi. It needs no sign-in and shows no files.</p><div id="dashBox" class="muted">Loading…</div></div>` : ""}
+    ${S.me.is_admin ? `<div class="panel"><h3>Home dashboard</h3><p class="sub">A page with the weather, haze, internet status and news for everyone on the home Wi-Fi. It needs no sign-in and shows no files.</p><div id="dashBox" class="muted">Loading…</div></div>` : ""}
     ${S.me.is_admin ? `<div class="panel"><h3>${ic("backup", 18)} Backup</h3><p class="sub">Keeps a second copy of your files on another USB drive, in case the main disk fails.</p><div id="bkBox" class="muted">Loading…</div></div>` : ""}
     <div class="panel"><h3>Connect from other devices</h3><p class="sub">Open this address in any browser on the home Wi-Fi:</p>
       <code style="font-size:15px">${esc(location.origin)}</code></div>
@@ -1188,7 +1188,7 @@ const loadDash = run(async () => {
       <button class="btn primary">Save</button></div>
     <p style="margin:12px 0 4px">${d.running ? `<span class="dot on"></span><b>On</b> at <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a>. Set it as the start page on phones, tablets and laptops.`
       : d.error ? `<b style="color:var(--danger)">Not running: ${esc(d.error)}</b>` : `<span class="muted">Off. The NAS keeps its own port (${esc(location.port || "80")}); the dashboard uses a different one.</span>`}</p>
-    <p class="muted" style="font-size:12.5px;margin:0 0 12px">Weather, haze and prayer times are for ${esc(d.place)}.</p>
+    <p class="muted" style="font-size:12.5px;margin:0 0 12px">Weather and haze are for ${esc(d.place)}.</p>
     <label>News sources</label>
     ${groups.map(g => `<div style="margin:6px 0 10px"><div class="muted" style="font-size:12.5px">${esc(g)}</div><div style="display:flex;flex-wrap:wrap;gap:4px 16px">
       ${d.all_sources.filter(s => s.lang === g).map(s => `<label style="display:flex;gap:6px;align-items:center;margin:0;font-weight:400"><input type="checkbox" name="dashSrc" value="${esc(s.key)}" ${d.sources.includes(s.key) ? "checked" : ""}> ${esc(s.name)}</label>`).join("")}</div></div>`).join("")}
