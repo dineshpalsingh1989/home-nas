@@ -1817,19 +1817,23 @@ def dash_apply():
     on, port = setting("dash_enabled") == "1", int(setting("dash_port", "8081"))
     dashboard.set_sources(json.loads(setting("dash_sources", "null")) or dashboard.DEFAULT_SOURCES)
     with _dash_lock:
-        if DASH["server"] and (not on or DASH["port"] != port):
-            DASH["server"].close()
-            DASH["server"].task_dispatcher.shutdown()
-            DASH.update(server=None, port=None)
-        DASH["error"] = ""
-        if on and not DASH["server"]:
-            try:
+        old = DASH["server"]
+        if on and DASH["port"] != port:
+            try:  # open the new port first, so a busy port leaves the running dashboard alone
                 srv = create_server(dashboard.app, host="0.0.0.0", port=port, threads=4)
             except OSError:
                 DASH["error"] = f"Port {port} is already used by something else on the Pi"
                 return DASH["error"]
             threading.Thread(target=srv.run, daemon=True).start()
             DASH.update(server=srv, port=port)
+        elif not on:
+            DASH.update(server=None, port=None)
+        else:
+            old = None
+        if old:
+            old.close()
+            old.task_dispatcher.shutdown()
+        DASH["error"] = ""
     return ""
 
 
@@ -1861,11 +1865,11 @@ def admin_dashboard_save():
         db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
     db().commit()
     err = dash_apply()
-    if err:  # put the old settings back so a restart doesn't keep failing
+    if err:  # put the old settings back so a restart doesn't keep failing; the running dashboard was left alone
         for k, v in old.items():
             db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
         db().commit()
-        dash_apply()
+        dashboard.set_sources(json.loads(setting("dash_sources", "null")) or dashboard.DEFAULT_SOURCES)
         abort(409, err)
     log("dashboard settings", f"{'on' if j.get('enabled') else 'off'}, port {port}, {len(sources)} news sources")
     return jsonify(ok=True)
