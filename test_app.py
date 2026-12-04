@@ -346,4 +346,67 @@ assert newbie.get("/api/requests").get_json()["items"][0]["status"] == "approved
 assert admin.post(f"/api/admin/users/{nid}", json={"quota_gb": None}, headers=H).status_code == 200  # no limit
 assert newbie.post("/api/requests", json={"amount_gb": 300}, headers=H).status_code == 400
 
+# ---- home dashboard: settings, its own port, and safe news parsing ----
+import dashboard  # noqa: E402
+import json as _json  # noqa: E402
+import socket as _socket  # noqa: E402
+import urllib.request as _ur  # noqa: E402
+
+def free_port():
+    with _socket.socket() as sk:
+        sk.bind(("127.0.0.1", 0))
+        return sk.getsockname()[1]
+
+d = admin.get("/api/admin/dashboard").get_json()
+assert d["enabled"] is False and d["port"] == 8081 and d["sources"] == dashboard.DEFAULT_SOURCES
+assert newbie.get("/api/admin/dashboard").status_code == 403
+bad = {"enabled": True, "sources": ["thestar"]}
+assert admin.post("/api/admin/dashboard", json={**bad, "port": 8080}, headers=H).status_code == 400   # the NAS's port
+assert admin.post("/api/admin/dashboard", json={**bad, "port": 80}, headers=H).status_code == 400
+assert admin.post("/api/admin/dashboard", json={**bad, "port": "x"}, headers=H).status_code == 400
+assert admin.post("/api/admin/dashboard", json={"enabled": True, "port": 9000, "sources": []}, headers=H).status_code == 400
+assert admin.post("/api/admin/dashboard", json={"enabled": True, "port": 9000, "sources": ["evil"]}, headers=H).status_code == 400
+port = free_port()
+assert admin.post("/api/admin/dashboard", json={"enabled": True, "port": port, "sources": ["bbc", "cna"]}, headers=H).status_code == 200
+assert admin.get("/api/admin/dashboard").get_json()["running"] is True
+page = _ur.urlopen(f"http://127.0.0.1:{port}/", timeout=5)
+assert b"dash.js" in page.read() and "script-src 'self'" in page.headers["Content-Security-Policy"]
+j = _json.loads(_ur.urlopen(f"http://127.0.0.1:{port}/data", timeout=5).read())
+assert j["place"] == "Subang Jaya" and j["news"] == []  # nothing fetched in tests
+try:  # NAS pages and files are not on the dashboard port
+    _ur.urlopen(f"http://127.0.0.1:{port}/api/list?root=home", timeout=5)
+    raise AssertionError("NAS API reachable on dashboard port")
+except _ur.HTTPError as e:
+    assert e.code == 404
+assert dashboard.CONF["sources"] == ["bbc", "cna"]
+# a port that's taken: refused, and the working settings are kept
+busy = _socket.socket()
+busy.bind(("0.0.0.0", 0))
+busy.listen()
+r = admin.post("/api/admin/dashboard", json={"enabled": True, "port": busy.getsockname()[1], "sources": ["bbc"]}, headers=H)
+assert r.status_code == 409 and "already used" in r.get_json()["error"], r.get_json()
+d = admin.get("/api/admin/dashboard").get_json()
+assert d["port"] == port and d["running"] is True and d["sources"] == ["bbc", "cna"]
+busy.close()
+assert admin.post("/api/admin/dashboard", json={"enabled": False, "port": port, "sources": ["bbc"]}, headers=H).status_code == 200
+assert admin.get("/api/admin/dashboard").get_json()["running"] is False
+try:
+    _ur.urlopen(f"http://127.0.0.1:{port}/data", timeout=3)
+    raise AssertionError("dashboard still running after turning it off")
+except OSError:
+    pass
+
+rss = b"""<?xml version="1.0"?><rss><channel>
+<item><title>Old story - The Star</title><link>https://example.com/a</link><pubDate>Mon, 01 Dec 2026 01:00:00 GMT</pubDate></item>
+<item><title>New   story - The Star</title><link>https://example.com/b</link><pubDate>Thu, 03 Dec 2026 01:00:00 GMT</pubDate></item>
+<item><title>Bad link</title><link>javascript:alert(1)</link></item>
+<item><title></title><link>https://example.com/empty</link></item>
+</channel></rss>"""
+items = dashboard.parse_feed(rss, "The Star")
+assert [i["title"] for i in items] == ["New story", "Old story"], items
+assert dashboard.english("Ribut petir di beberapa tempat") == "Thunderstorms in some places"
+assert dashboard.english("Petang dan Malam") == "Afternoon and night"
+assert dashboard.english("Tiada Hujan") == "No rain"
+assert [dashboard.air_label(v) for v in (20, 50, 51, 150, 250, 400, None)] ==     ["Good", "Good", "Moderate", "Unhealthy", "Very unhealthy", "Hazardous", ""]
+
 print("ALL TESTS PASSED")

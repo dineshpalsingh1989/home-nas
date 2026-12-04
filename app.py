@@ -28,6 +28,8 @@ from flask import Flask, abort, g, jsonify, request, send_file, send_from_direct
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
+import dashboard
+
 HERE = Path(__file__).resolve().parent
 DISK = Path(os.environ.get("NAS_DISK", "/mnt/nas"))
 HOMES = DISK / "NAS" / "users"
@@ -1799,6 +1801,76 @@ def admin_backup_run():
     return jsonify(ok=True)
 
 
+# ---------- home dashboard (weather + news on its own port) ----------
+
+DASH = {"server": None, "port": None, "error": ""}
+_dash_lock = threading.Lock()
+
+
+def nas_port():
+    return int(os.environ.get("NAS_PORT", "8080"))
+
+
+def dash_apply():
+    """Start, stop or move the dashboard's web server to match the settings. Returns an error message or ""."""
+    from waitress import create_server
+    on, port = setting("dash_enabled") == "1", int(setting("dash_port", "8081"))
+    dashboard.set_sources(json.loads(setting("dash_sources", "null")) or dashboard.DEFAULT_SOURCES)
+    with _dash_lock:
+        if DASH["server"] and (not on or DASH["port"] != port):
+            DASH["server"].close()
+            DASH["server"].task_dispatcher.shutdown()
+            DASH.update(server=None, port=None)
+        DASH["error"] = ""
+        if on and not DASH["server"]:
+            try:
+                srv = create_server(dashboard.app, host="0.0.0.0", port=port, threads=4)
+            except OSError:
+                DASH["error"] = f"Port {port} is already used by something else on the Pi"
+                return DASH["error"]
+            threading.Thread(target=srv.run, daemon=True).start()
+            DASH.update(server=srv, port=port)
+    return ""
+
+
+@app.get("/api/admin/dashboard")
+def admin_dashboard():
+    admin_only()
+    return jsonify(enabled=setting("dash_enabled") == "1", port=int(setting("dash_port", "8081")),
+                   sources=json.loads(setting("dash_sources", "null")) or dashboard.DEFAULT_SOURCES,
+                   all_sources=[{"key": k, "name": v[0], "lang": v[1]} for k, v in dashboard.SOURCES.items()],
+                   running=DASH["server"] is not None, error=DASH["error"], place=dashboard.PLACE["name"])
+
+
+@app.post("/api/admin/dashboard")
+def admin_dashboard_save():
+    admin_only()
+    j = body()
+    try:
+        port = int(j.get("port"))
+    except (TypeError, ValueError):
+        abort(400, "Port must be a number")
+    if not 1024 <= port <= 65535 or port == nas_port():
+        abort(400, f"Choose a port from 1024 to 65535, other than the NAS's own ({nas_port()})")
+    sources = j.get("sources")
+    if not isinstance(sources, list) or not sources or any(k not in dashboard.SOURCES for k in sources):
+        abort(400, "Choose at least one news source")
+    old = {k: setting(k) for k in ("dash_enabled", "dash_port", "dash_sources")}
+    new = {"dash_enabled": "1" if j.get("enabled") else "0", "dash_port": str(port), "dash_sources": json.dumps(sources)}
+    for k, v in new.items():
+        db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+    db().commit()
+    err = dash_apply()
+    if err:  # put the old settings back so a restart doesn't keep failing
+        for k, v in old.items():
+            db().execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (k, v))
+        db().commit()
+        dash_apply()
+        abort(409, err)
+    log("dashboard settings", f"{'on' if j.get('enabled') else 'off'}, port {port}, {len(sources)} news sources")
+    return jsonify(ok=True)
+
+
 # ---------- updates from GitHub ----------
 
 def git(*args, timeout=30):
@@ -1881,6 +1953,9 @@ if __name__ == "__main__":
     init()
     threading.Thread(target=backup_scheduler, daemon=True).start()
     threading.Thread(target=rest_loop, daemon=True).start()
+    with app.app_context():
+        dash_apply()
+    threading.Thread(target=dashboard.loop, args=(lambda: DASH["server"] is not None,), daemon=True).start()
     from waitress import serve
-    serve(app, host="0.0.0.0", port=int(os.environ.get("NAS_PORT", "8080")), threads=16,
+    serve(app, host="0.0.0.0", port=nas_port(), threads=16,
           max_request_body_size=64 << 20)

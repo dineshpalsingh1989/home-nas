@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.6.0 — 2026-12-04
+
+### Added
+- **Home dashboard** (Settings ➜ Home dashboard, admins). One switch turns on a page for everyone on the home Wi-Fi, on its **own port** (8081 by default, never the NAS's port). It needs no sign-in and shows no files. It shows:
+  - **Weather:** now, the next 12 hours with rain chances, and a 4-day forecast from MET Malaysia (translated to English), plus MET warnings for Selangor.
+  - **Haze:** PM2.5 and the air-quality index, with a plain warning when it's unhealthy.
+  - **Prayer times** for zone SGR01 from JAKIM e-Solat, with the next one highlighted.
+  - **Internet status:** online/offline, response time, and how long it's been up or down.
+  - **News** from the sources you tick: 17 English, Malay, international and tech sites. The Star and Bernama come through Google News because their own feeds no longer work.
+- Data refreshes in the background (internet every minute, news every 15 min, weather every 30 min), and the page updates itself every minute.
+
+### Notes
+- Weather, haze and prayer times are set for Subang Jaya.
+- To open it by typing a name instead of the IP, add a Local DNS record in Pi-hole (for example `home` ➜ the Pi's IP), then visit `http://home:8081`.
+
 ## v1.5.0 — 2026-12-03
 
 ### Added
